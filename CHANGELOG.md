@@ -63,6 +63,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The script the app writes saves the comparison to `scopus-comparison.csv` and
   plots it only when there is a share to draw, where it saved nothing and ended
   in an error for a search that matched nothing.
+- `fetch_plan()` repeats the warning about a cell with fewer records than the
+  API reported when it serves that cell from its checkpoint, and names the file
+  to delete to fetch it again, where it served the cell without a word.
+  `scopus_abstract()` does the same for a short reference list.
+- `fetch_plan()` records the arguments that filter the search, such as `subj`,
+  in each manifest, and refetches a checkpoint fetched with others, where it
+  served it without a warning. A 0.4.0 checkpoint fetched with a filter cannot
+  be recognised, so fetch such a harvest again.
+- `fetch_plan()` keeps the records of a reply that holds an empty page, a
+  missing citation count or a single bare entry, where an error of
+  pybliometrics' ended the harvest. A reply that cannot be read names its cell.
+- `fetch_plan()` keeps `year` and `citations` numeric when a year has no
+  records, and `to_records()` gives `Int64` when a value is missing, where both
+  gave `object` columns that `nlargest()` refuses.
+- `to_records()` reads a cover date sent as a bare object, where it gave no
+  date.
+- `fetch_plan()` keeps a title or an issue that reads 'null', 'None', 'n/a' or
+  'NA' in a CSV checkpoint, where it read it as missing on resume.
+- `scopus_count()` and `scopus_intersections()` take years as a NumPy array or
+  a pandas Series, and `scopus_abstract()` takes one `include` name as a
+  string, where they raised an error.
+- The plotting functions give a new figure a constrained layout, so that a
+  plain `savefig()` keeps labels, notes and long row names whole, where it cut
+  them off. Calling `plt.tight_layout()` on such a figure now gives a
+  matplotlib warning.
+- `plot_comparison()` wraps long names and a long reference and fits its legend
+  to the axes, where long names ran off the page. It labels each share tick
+  with its own value, where ticks at 2.5 and 12.5 read 2% and 12%.
+- `plot_comparison()` and `plot_trend()` mark whole years, and give a single
+  year an axis one year wide, where they marked half-years or an axis from 1900
+  to 2150. `plot_trend()` and `plot_top()` mark whole counts.
+- `plot_comparison()` tells a missing count from a year without reference
+  records in its caption, and `plot_trend()` names a year without a count below
+  the axis, where the gap had no explanation.
 
 ### Changed
 
@@ -77,6 +111,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   where it said that the key stays local.
 - The example of `scopus_search_report()` and the plans and quota guide record
   the installed version of scopusflow, where they recorded 0.3.0.
+- The docstrings of `scopus_count()` and `fetch_plan()` say that a reply
+  without a total counts as 0 matches, as pybliometrics reads it, where the R
+  twin gives `NA`.
 
 ## [0.4.0] - 2026-11-22
 
