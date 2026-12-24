@@ -559,6 +559,38 @@ def test_fetch_plan_warns_when_a_cell_falls_short_of_the_reported_total(tmp_path
                 sys.modules[key] = mod
 
 
+def test_a_short_cell_served_from_its_checkpoint_warns_again(monkeypatch, tmp_path):
+    # A checkpoint of 1 record of 10 used to be served as a finished cell,
+    # without a word that nine were missing. It is not fetched again unasked.
+    records = [{"eid": "2-s2.0-1", "doi": "10.1/a"}]
+    sent = _counting_search(monkeypatch, records, total=10)
+    plan = SearchPlan("x", years=[2019], partition="year")
+    with pytest.warns(UserWarning, match="harvest may be incomplete") as first:
+        fetch_plan(plan, cache_dir=str(tmp_path))
+    assert "checkpoint" not in str(first[0].message)
+
+    with pytest.warns(UserWarning, match="harvest may be incomplete") as again:
+        out = fetch_plan(plan, cache_dir=str(tmp_path))
+    assert len(sent) == 1
+    assert len(out) == 1
+    assert out.attrs["total_results"] == 10
+    # The same words as when it was fetched, then the file to delete.
+    checkpoint = next(p for p in tmp_path.iterdir() if p.suffix != ".json")
+    assert str(again[0].message) == (
+        f"{first[0].message} The cell was served from the checkpoint {checkpoint}. "
+        "Delete that file to fetch the cell again."
+    )
+
+    # Deleting the file fetches the cell again.
+    checkpoint.unlink()
+    sent = _counting_search(monkeypatch, records)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        fetch_plan(plan, cache_dir=str(tmp_path))
+        fetch_plan(plan, cache_dir=str(tmp_path))
+    assert len(sent) == 1
+
+
 def test_fetch_plan_is_quiet_when_the_cell_is_complete_or_reports_no_total(tmp_path):
     import warnings as warnings_module
 

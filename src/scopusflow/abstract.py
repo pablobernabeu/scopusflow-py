@@ -42,6 +42,10 @@ _INCLUDE_COLUMNS = {"keywords": "authkeywords", "index_terms": "idxterms",
 #: Abstract Retrieval views that carry a bibliography.
 _VIEWS_WITH_REFERENCES = {"FULL", "REF"}
 
+#: The key under which a row keeps the number of references its document
+#: reports, beside the columns.
+_REFERENCE_COUNT = "refcount"
+
 #: The prefix Scopus' own ``dc:identifier`` puts before a Scopus ID.
 _SCOPUS_ID_PREFIX = "SCOPUS_ID:"
 
@@ -190,7 +194,8 @@ def _abstract_row(obj, include: tuple[str, ...] = (), ident: str | None = None) 
     stable :data:`ABSTRACT_COLUMNS` mapping, offline. When ``"references"``
     is included, a mismatch between the number of references returned and
     the document's own reported ``refcount`` gives a warning, since the list
-    may be an incomplete page of the bibliography. ``ident``,
+    may be an incomplete page of the bibliography. The row then keeps that
+    count beside its columns (see :func:`_warn_references`). ``ident``,
     the identifier the document was requested by, names it in warnings."""
     date = _get(obj, "coverDate")
     head = str(date)[:4] if date else ""
@@ -212,22 +217,52 @@ def _abstract_row(obj, include: tuple[str, ...] = (), ident: str | None = None) 
     if "index_terms" in include:
         row["idxterms"] = _keywords(obj, ident, "idxterms", "index keywords")
     if "references" in include:
-        refs = _references_frame(_get(obj, "references"))
-        row["references"] = refs
-        refcount = _get(obj, "refcount")
-        try:
-            expected = int(refcount) if refcount not in (None, "") else None
-        except (TypeError, ValueError):
-            expected = None
-        if expected is not None and len(refs) != expected:
-            ident = _get(obj, "doi") or _get(obj, "eid") or "this document"
-            warnings.warn(
-                f"{len(refs)} reference(s) returned for {ident}, which reports "
-                f"refcount={expected}; the list may be an incomplete page "
-                "rather than the whole bibliography.",
-                stacklevel=2,
-            )
+        row["references"] = _references_frame(_get(obj, "references"))
+        # Not a column, so it stays out of the result. It travels on the row
+        # into its checkpoint, so that a resume can compare the list with it
+        # again.
+        row[_REFERENCE_COUNT] = _reference_count(obj)
+        _warn_references(
+            row, _get(obj, "doi") or ident or _get(obj, "eid") or "this document",
+            stacklevel=3,
+        )
     return row
+
+
+def _reference_count(obj) -> int | None:
+    """How many references the document reports, or ``None`` when it reports
+    none that can be read as a number."""
+    refcount = _get(obj, "refcount")
+    try:
+        return int(refcount) if refcount not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _warn_references(row: dict, name: str, stacklevel: int,
+                     checkpoint: Path | None = None) -> None:
+    """Warn when the reference list of ``row`` differs in length from the count
+    its document reports.
+
+    ``checkpoint`` is the file a resumed row was served from. A row whose
+    checkpoint recorded no count is not judged.
+    """
+    expected = row.get(_REFERENCE_COUNT)
+    references = row.get("references")
+    n = 0 if references is None else len(references)
+    if expected is None or n == expected:
+        return
+    text = (
+        f"{n} reference(s) returned for {name}, which reports "
+        f"refcount={expected}; the list may be an incomplete page "
+        "rather than the whole bibliography."
+    )
+    if checkpoint is not None:
+        text += (
+            f" The row was served from the checkpoint {checkpoint}. Delete that "
+            "file to retrieve the identifier again."
+        )
+    warnings.warn(text, stacklevel=stacklevel)
 
 
 def _na_row(columns: list[str], id_column: str, ident: str, include: tuple[str, ...]) -> dict:
@@ -389,7 +424,9 @@ def scopus_abstract(
     under ``"REF"``. ``"FULL"`` is therefore the cheaper view when your
     entitlement allows it. A mismatch between the number of references returned
     and the document's own reported reference count (``refcount``) gives a
-    warning, since the list may then be incomplete.
+    warning, since the list may then be incomplete. The row gives it again
+    whenever it is served from its checkpoint, naming the file to delete to
+    retrieve the identifier again.
 
     When ``"keywords"`` is included, an ``authkeywords`` column is added. It
     holds the document's author keywords, joined with ``"; "``, or ``NA``
@@ -565,6 +602,13 @@ def scopus_abstract(
                 )
             else:
                 logger.info("%d/%d: %s loaded from cache.", i, len(ids), ident)
+                # As short on every resume as when it was retrieved, so it
+                # says so again.
+                doi = cached.get("doi")
+                _warn_references(
+                    cached, ident if _is_missing_identifier(doi) else doi,
+                    stacklevel=3, checkpoint=checkpoint,
+                )
                 rows.append(cached)
                 continue
 

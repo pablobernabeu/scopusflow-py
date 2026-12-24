@@ -428,6 +428,31 @@ def _manifest_stamp(manifest: dict) -> datetime | None:
     return stamp
 
 
+def _shortfall_warning(cell: int, n: int, total: int, checkpoint: Path | None = None) -> str:
+    """The warning for a cell holding fewer records than the API reported,
+    worded as the R twin words it.
+
+    ``checkpoint`` is the file a resumed cell was served from. Such a cell is
+    served short, with this warning, and not fetched again unasked: the API's
+    total can stay above what the API returns, and a cell in that state would
+    spend its requests on every resume. The warning names the file to delete,
+    so one cell can be fetched again where ``resume=False`` would fetch them
+    all.
+    """
+    text = (
+        f"Cell {cell} retrieved {n} record(s), but the Scopus API reports {total} "
+        "for this query, so the harvest may be incomplete. Check the key's "
+        "remaining quota, and consider partitioning the plan by year so each cell "
+        "is smaller."
+    )
+    if checkpoint is not None:
+        text += (
+            f" The cell was served from the checkpoint {checkpoint}. Delete that "
+            "file to fetch the cell again."
+        )
+    return text
+
+
 def _legacy_empty_warning(cells: list[int], cache: Path) -> str:
     """The one warning a harvest gives for the manifest-less empty checkpoints
     it refetched."""
@@ -482,7 +507,12 @@ def fetch_plan(
     result without a checkpoint.
 
     ``resume`` (``True`` by default) serves a cell from its checkpoint in
-    ``cache_dir`` when that checkpoint answers the cell, as described above.
+    ``cache_dir`` when that checkpoint answers the cell, as described above. A
+    cell that came back short is served from its checkpoint as well, with the
+    warning it gave when it was fetched. It is not fetched again unasked, since
+    the API's total can stay above what the API returns, and each resume would
+    then spend the cell's requests again. The warning names the checkpoint to
+    delete to fetch that cell again.
     ``resume=False`` reads no checkpoint: every cell is fetched again, and
     the checkpoint and manifest of each cell fetched are overwritten.
     Without ``cache_dir``, ``resume`` has no effect. ``format`` selects the
@@ -767,13 +797,20 @@ def fetch_plan(
                     # are left out, never guessed.
                     provenance = manifest or {}
                     reported = provenance.get("reported_total")
+                    if not isinstance(reported, int) or isinstance(reported, bool):
+                        reported = None
                     version = provenance.get("scopusflow_version")
                     accounting.append({
                         "cell": cell.cell, "date": cell.date,
-                        "n_records": len(served),
-                        "reported_total": (reported if isinstance(reported, int)
-                                           and not isinstance(reported, bool) else None),
+                        "n_records": len(served), "reported_total": reported,
                     })
+                    if reported is not None and len(served) < reported:
+                        # As short on every resume as when it was fetched, so
+                        # it says so again.
+                        warnings.warn(
+                            _shortfall_warning(cell.cell, len(served), reported, existing),
+                            stacklevel=2,
+                        )
                     stamps.append(_manifest_stamp(provenance))
                     versions.append(version if isinstance(version, str) else None)
                     continue
@@ -812,16 +849,10 @@ def fetch_plan(
                            "n_records": len(frame), "reported_total": cell_total})
         stamps.append(stamp)
         versions.append(__version__)
-        if cell_total is not None:
-            if len(frame) < cell_total:
-                warnings.warn(
-                    f"Cell {cell.cell} retrieved {len(frame)} record(s), but the "
-                    f"Scopus API reports {cell_total} for this query, so the "
-                    "harvest may be incomplete. Check the key's remaining quota, "
-                    "and consider partitioning the plan by year so each cell is "
-                    "smaller.",
-                    stacklevel=2,
-                )
+        if cell_total is not None and len(frame) < cell_total:
+            warnings.warn(
+                _shortfall_warning(cell.cell, len(frame), cell_total), stacklevel=2
+            )
 
         if cache is not None:
             # The order keeps a checkpoint from ever being paired with a
