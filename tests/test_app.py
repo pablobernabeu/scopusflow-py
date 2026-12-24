@@ -515,6 +515,53 @@ def test_switching_demo_mode_off_during_a_demo_harvest_leaves_it_replayed(monkey
     assert "graphene supercapacitor" not in saved["text"]
 
 
+@pytest.mark.parametrize("simulated", [True, False])
+def test_switching_demo_mode_during_a_comparison_leaves_its_note_true(
+        monkeypatch, simulated):
+    # The note says that the counts under the figure are invented. It read the
+    # switch once the comparison had ended, so flipping it on the way dropped
+    # the note from invented counts or put it under real ones.
+    pytest.importorskip("nicegui")
+    pytest.importorskip("matplotlib")
+    from nicegui import core, run
+
+    import scopusflow as sf
+    import scopusflow.app as app
+
+    monkeypatch.setattr(app, "_init_key", lambda key: None)
+    client, elements = _build_page(monkeypatch)
+    demo = next(e for e in _of_type(elements, "Switch")
+                if e.text == "Demo mode (no key needed)")
+    demo.value = simulated
+    next(e for e in _of_type(elements, "Input")
+         if e._props.get("label") == "Scopus API key").value = "a-key"
+    ran = []
+
+    async def switched_during_the_run(function, *args, **kwargs):
+        ran.append(function)
+        demo.value = not simulated
+        return app._demo_comparison(args[0], args[1], args[2])
+
+    monkeypatch.setattr(run, "io_bound", switched_during_the_run)
+    built = set(client.elements)
+    compare = next(e for e in _of_type(elements, "Button") if e.text == "Compare topics")
+
+    def drawn():
+        return [e for i, e in client.elements.items() if i not in built]
+
+    async def comparison():
+        monkeypatch.setattr(core, "loop", asyncio.get_running_loop())
+        _click(compare)
+        # The download button closes the comparison's results.
+        await _until(lambda: any(e.text == "Comparison (.csv)"
+                                 for e in _of_type(drawn(), "Button")))
+        return [e.text for e in _of_type(drawn(), "Label")]
+
+    labels = asyncio.run(comparison())
+    assert ran == [app._demo_compare_worker if simulated else sf.compare_topics]
+    assert any("illustrative" in text for text in labels) is simulated
+
+
 def test_demo_compare_worker_streams_parseable_progress(monkeypatch):
     import scopusflow.app as app
 

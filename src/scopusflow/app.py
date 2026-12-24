@@ -936,6 +936,10 @@ def launch(host: str = "127.0.0.1", port: int = 8080, show: bool = True,
                           type="warning")
                 return
             yrs = _cmp_years()
+            # Whether the counts are invented, fixed at the click as on_fetch
+            # fixes it, so the note under the figure describes the comparison
+            # that was drawn.
+            simulated = bool(demo.value)
             job["busy"] = "compare"
             cmp_btn.disable()
             compare_results.clear()
@@ -950,7 +954,7 @@ def launch(host: str = "127.0.0.1", port: int = 8080, show: bool = True,
                 # live terminal) via the dedicated pump.
                 scopus_logger.addHandler(cmp_handler)
                 timer = ui.timer(0.2, _cmp_drain)
-                if demo.value:
+                if simulated:
                     cmp = await run.io_bound(_demo_compare_worker, _query(), terms, yrs)
                 else:
                     _init_key((key_in.value or "").strip())
@@ -984,7 +988,7 @@ def launch(host: str = "127.0.0.1", port: int = 8080, show: bool = True,
                         )
                         plt.tight_layout()
                         plt.gcf().canvas.draw()  # settle the label de-collision
-                    if demo.value:
+                    if simulated:
                         # The figure's own caption names the Search API, which is
                         # true of a real comparison but not of this one, so say
                         # plainly where the demo's numbers came from.
