@@ -539,6 +539,49 @@ def test_resuming_a_csv_checkpoint_keeps_identifiers_out_of_float_land(tmp_path)
                 sys.modules[key] = mod
 
 
+#: Text that pandas' own list of missing markers holds.
+_LOOKS_MISSING = ["NA", "null", "None", "n/a", "nan", "NULL"]
+
+
+def test_a_csv_checkpoint_keeps_text_that_looks_missing(monkeypatch, tmp_path):
+    # A title or an issue can be any of these words, and pandas read each back
+    # as missing on resume.
+    records = [{"eid": f"2-s2.0-{i}", "title": text, "issueIdentifier": text}
+               for i, text in enumerate(_LOOKS_MISSING, start=1)]
+    records.append({"eid": "2-s2.0-9"})
+    sent = _counting_search(monkeypatch, records)
+    plan = SearchPlan("x")
+    first = fetch_plan(plan, cache_dir=str(tmp_path), format="csv", fields="extended")
+    again = fetch_plan(plan, cache_dir=str(tmp_path), format="csv", fields="extended")
+    assert len(sent) == 1
+    for harvest in (first, again):
+        assert list(harvest["title"].dropna()) == _LOOKS_MISSING
+        assert list(harvest["issue"].dropna()) == _LOOKS_MISSING
+        assert harvest["doi"].isna().all()
+        assert harvest["citations"].isna().all()
+
+
+def test_a_record_table_read_from_csv_keeps_text_but_reads_the_r_twins_na(tmp_path):
+    # The R twin writes a missing value as NA, which must not come back as the
+    # DOI 'NA'. The other words are kept as text.
+    from scopusflow.io import read_records
+
+    path = tmp_path / "from-r.csv"
+    path.write_text(
+        '"entry_number","scopus_id","doi","title","authors","year","date",'
+        '"publication","citations","query"\n'
+        '1,"1",NA,"null",NA,NA,NA,"None",NA,"x"\n'
+        '2,"2","10.5555/b","n/a",NA,2020,"2020-01-01",NA,3,"x"\n',
+        encoding="utf-8",
+    )
+    table = read_records(path)
+    assert list(table["doi"].isna()) == [True, False]
+    assert list(table["title"]) == ["null", "n/a"]
+    assert list(table["publication"].isna()) == [False, True]
+    assert list(table["year"].isna()) == [True, False]
+    assert table.loc[1, "citations"] == 3
+
+
 def test_fetch_plan_warns_when_a_cell_falls_short_of_the_reported_total(tmp_path):
     # A truncated or failed download arrives as a merely small frame, so the
     # cell's row count is compared against the API's own reported total.

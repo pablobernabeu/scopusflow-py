@@ -89,7 +89,7 @@ def _as_whole_numbers(frame: pd.DataFrame) -> pd.DataFrame:
     return frame
 
 
-def _read_csv_records(path) -> pd.DataFrame:
+def _read_csv_records(path, missing: tuple[str, ...] = ("", "NA")) -> pd.DataFrame:
     """Read a record table from CSV with the record schema imposed.
 
     The text columns are named here and never inferred, and pandas ignores a
@@ -97,8 +97,15 @@ def _read_csv_records(path) -> pd.DataFrame:
     ``authkeywords`` or the extended columns existed reads back as well.
     Checkpoints and :func:`scopusflow.io.read_records` both read CSV through
     this.
+
+    Only a field equal to one of ``missing`` is read as missing. pandas' own
+    list also holds ``"null"``, ``"None"`` and ``"n/a"``, any of which can be a
+    title or an issue as Scopus gives it. The default suits a file from either
+    twin: scopusflow writes a missing value as an empty field, and the R twin
+    writes it as ``NA``.
     """
-    frame = pd.read_csv(path, dtype=dict.fromkeys(_CHECKPOINT_TEXT, "string"))
+    frame = pd.read_csv(path, dtype=dict.fromkeys(_CHECKPOINT_TEXT, "string"),
+                        keep_default_na=False, na_values=list(missing))
     return _as_whole_numbers(frame)
 
 
@@ -137,7 +144,8 @@ def _read_checkpoint(path: Path) -> pd.DataFrame | None:
 
     A CSV is read with the record schema imposed, never inferred (see
     :func:`_read_csv_records`), so a resumed cell carries the same identifiers
-    it was written with.
+    it was written with. Only an empty field is missing there, since this
+    package alone writes checkpoints, so a title that reads "NA" is kept.
 
     A damaged checkpoint must not stop every later resume. Fetching one cell
     again costs quota, whereas an unreadable file that the caller has to find
@@ -157,7 +165,7 @@ def _read_checkpoint(path: Path) -> pd.DataFrame | None:
     """
     try:
         if path.suffix == ".csv":
-            frame = _read_csv_records(path)
+            frame = _read_csv_records(path, missing=("",))
         else:
             frame = pd.read_parquet(path)
     except Exception:  # the caller warns and refetches the cell
