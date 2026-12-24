@@ -7,8 +7,11 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections import Counter
 
 import pandas as pd
+
+from .io import _check_record_columns
 
 #: Single-pass BibTeX escape map. Applied character by character so the braces
 #: introduced by the backslash replacement are not themselves re-escaped.
@@ -16,6 +19,13 @@ _BIBTEX_MAP = {
     "\\": r"\textbackslash{}", "&": r"\&", "%": r"\%", "$": r"\$",
     "#": r"\#", "_": r"\_", "{": r"\{", "}": r"\}",
     "~": r"\textasciitilde{}", "^": r"\textasciicircum{}",
+}
+
+#: The map for a value whose own braces do not pair up. BibTeX counts braces
+#: whether or not a backslash precedes them, so ``\{`` would leave the field
+#: open, and the rest of the entry with it.
+_BIBTEX_MAP_UNPAIRED = {
+    **_BIBTEX_MAP, "{": r"\textbraceleft{}", "}": r"\textbraceright{}",
 }
 
 
@@ -126,6 +136,21 @@ def _bibtex_protect(title: str) -> str:
     return " ".join(words)
 
 
+#: The word at which BibTeX splits an author field, in either case.
+_NAME_BREAK = re.compile(r"(^| )and( |$)", re.IGNORECASE)
+
+
+def _bibtex_author(value) -> str:
+    """One author as BibTeX reads it. BibTeX splits an author field at each
+    ``and`` outside braces, so a name holding that word, such as ``Centers for
+    Disease Control and Prevention``, is braced whole and stands as given."""
+    name = _clean(value)
+    out = _bibtex_name(name)
+    if _NAME_BREAK.search(out):
+        return f"{{{_bibtex_escape(name)}}}"
+    return _bibtex_escape(out)
+
+
 def _year(value) -> str:
     """Render a (possibly float) year as a bare integer string."""
     return str(int(float(value))) if _present(value) else ""
@@ -134,7 +159,31 @@ def _year(value) -> str:
 def _bibtex_escape(value) -> str:
     if not _present(value):
         return ""
-    return "".join(_BIBTEX_MAP.get(ch, ch) for ch in _clean(value))
+    text = _clean(value)
+    special = _BIBTEX_MAP if _braces_pair_up(text) else _BIBTEX_MAP_UNPAIRED
+    return "".join(special.get(ch, ch) for ch in text)
+
+
+def _braces_pair_up(text: str) -> bool:
+    """Whether every opening brace is closed, and none is closed before it is
+    opened. ``} and {`` holds as many of one as of the other, and does not pair
+    up."""
+    depth = 0
+    for ch in text:
+        depth += (ch == "{") - (ch == "}")
+        if depth < 0:
+            return False
+    return depth == 0
+
+
+def _bibtex_doi(value) -> str:
+    """A DOI as the BibTeX ``doi`` field holds it, unescaped. biblatex declares
+    the field verbatim, and the BibTeX styles that link a DOI pass it to
+    ``\\url``, so a backslash would be printed as part of the DOI
+    (``10.1007/978-3-319-10470-6\\_1``). Only a brace is written differently, in
+    the percent-encoding the resolver reads, since an unpaired one would leave
+    the field open."""
+    return _clean(value).replace("{", "%7B").replace("}", "%7D")
 
 
 def _bibtex_key(authors, year, scopus_id) -> str:
@@ -149,19 +198,40 @@ def _bibtex_key(authors, year, scopus_id) -> str:
     return "scopusrecord"
 
 
+def _suffixed(key: str, n: int) -> str:
+    """``key`` as its ``n``-th repeat writes it: ``a`` to ``z``, then a number."""
+    return key + chr(ord("a") + n - 1) if n <= 26 else f"{key}{n}"
+
+
 def _disambiguate(keys: list[str]) -> list[str]:
-    """Make BibTeX keys unique within an export (biber rejects duplicates)."""
-    counts: dict[str, int] = {}
+    """Make BibTeX keys unique within an export (biber rejects duplicates).
+
+    The first use of a key stands, and later repeats gain a suffix. A suffixed
+    key can still be another record's key: with no year to end them, two records
+    by ``Smith`` and one by ``Smitha`` give ``smitha`` twice. The suffixed one
+    then moves on to the next suffix that no record has, and every other key
+    stands. The R twin gives the same keys.
+    """
+    counts: Counter[str] = Counter()
+    repeats: list[int] = []
     out: list[str] = []
     for key in keys:
-        n = counts.get(key, 0)
-        counts[key] = n + 1
+        n = counts[key]
+        counts[key] += 1
+        repeats.append(n)
+        out.append(_suffixed(key, n) if n else key)
+    held = Counter(out)
+    issued: set[str] = set()
+    for i, n in enumerate(repeats):
         if n == 0:
-            out.append(key)
-        elif n <= 26:
-            out.append(key + chr(ord("a") + n - 1))
-        else:
-            out.append(f"{key}{n}")
+            continue
+        if out[i] in counts or out[i] in issued:
+            held[out[i]] -= 1
+            while held[out[i]]:
+                n += 1
+                out[i] = _suffixed(keys[i], n)
+            held[out[i]] += 1
+        issued.add(out[i])
     return out
 
 
@@ -229,8 +299,7 @@ def _bibtex_entry(row, key: str) -> str:
     entry_type = _BIBTEX_TYPES.get(_doc_type(row), "article")
     auth = _authors(row.get("authors"))
     if auth:
-        names = (_bibtex_escape(_bibtex_name(_clean(a))) for a in auth)
-        fields.append(("author", " and ".join(names)))
+        fields.append(("author", " and ".join(map(_bibtex_author, auth))))
     if _present(row.get("title")):
         fields.append(("title", _bibtex_protect(_bibtex_escape(row.get("title")))))
     # The source goes in the field each entry type reads: the proceedings or the
@@ -252,7 +321,8 @@ def _bibtex_entry(row, key: str) -> str:
     if pages:
         add("pages", "--".join(pages))
     add("issn", row.get("issn"))
-    add("doi", row.get("doi"))
+    if _present(row.get("doi")):
+        fields.append(("doi", _bibtex_doi(row.get("doi"))))
     add("abstract", row.get("abstract"))
     keywords = _keywords(row.get("authkeywords"))
     if keywords:
@@ -339,9 +409,18 @@ def to_bibtex(records: pd.DataFrame) -> str:
     are written as they stand. The ``authors`` column and the citation keys are
     unchanged. In the title, every word with a capital after its first letter
     is braced (``{DNA}``, ``{CRISPR-Cas9}``), so bibliography styles cannot
-    lower-case it."""
+    lower-case it. A name that holds the word ``and``, as a group's can, is
+    braced whole, so that BibTeX does not read it as two authors.
+
+    The characters special to LaTeX are escaped in every field but ``doi``,
+    which holds the DOI as it stands, since biblatex and the styles that link a
+    DOI print the field literally. A style that prints it as plain text needs
+    the ``url`` or ``hyperref`` package for a DOI with an underscore.
+
+    A frame with none of the columns of a record set raises ``ValueError``."""
     if not isinstance(records, pd.DataFrame):
         raise ValueError("records must be a pandas DataFrame.")
+    _check_record_columns(records.columns, "records")
     rows = [row for _, row in records.iterrows()]
     keys = _disambiguate(
         [_bibtex_key(r.get("authors"), r.get("year"), r.get("scopus_id")) for r in rows]
@@ -373,7 +452,9 @@ def to_ris(records: pd.DataFrame) -> str:
     [`to_bibtex`][scopusflow.export.to_bibtex]. Keywords are split at the
     ``" | "`` the Search API joins them with and at the ``"; "``
     [`scopus_abstract`][scopusflow.abstract.scopus_abstract] joins its own
-    with. A value the record lacks is left out, never filled in."""
+    with. A value the record lacks is left out, never filled in. A frame with
+    none of the columns of a record set raises ``ValueError``."""
     if not isinstance(records, pd.DataFrame):
         raise ValueError("records must be a pandas DataFrame.")
+    _check_record_columns(records.columns, "records")
     return "\n\n".join(_ris_entry(row) for _, row in records.iterrows())

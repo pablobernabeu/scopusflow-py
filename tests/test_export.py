@@ -1,6 +1,7 @@
 """Offline tests for reference-manager export and result-size sizing."""
 
 import json
+import random
 import re
 from pathlib import Path
 
@@ -8,7 +9,7 @@ import pandas as pd
 import pytest
 
 from scopusflow.count import _count_query
-from scopusflow.export import to_bibtex, to_ris
+from scopusflow.export import _braces_pair_up, _disambiguate, to_bibtex, to_ris
 from scopusflow.records import to_records
 
 
@@ -357,3 +358,110 @@ def test_count_query_brackets_a_query_whose_operators_would_swallow_the_years():
         "TITLE(CRISPR OR Cas9) AND PUBYEAR IS 2019"
     )
     assert _count_query("CRISPR OR Cas9") == "CRISPR OR Cas9"
+
+
+def _parse_bibtex(bib):
+    """Read a BibTeX string as BibTeX does: a value runs to the brace that
+    closes it, and a backslash before a brace changes nothing. Returns one
+    ``(key, fields)`` pair per entry, and stops at the first thing that is not
+    BibTeX."""
+    pos, entries = 0, []
+
+    def read(pattern):
+        nonlocal pos
+        match = re.compile(pattern).match(bib, pos)
+        assert match, f"not BibTeX: {bib[pos:pos + 60]!r}"
+        pos = match.end()
+        return match
+
+    while pos < len(bib):
+        key = read(r"\s*@[a-z]+\{([A-Za-z0-9]+),\s*").group(1)
+        fields = {}
+        while bib[pos] != "}":
+            name = read(r"([a-z]+) = \{").group(1)
+            start, depth = pos, 1
+            while depth:
+                assert pos < len(bib), f"not BibTeX: {name} is left open"
+                depth += (bib[pos] == "{") - (bib[pos] == "}")
+                pos += 1
+            fields[name] = bib[start:pos - 1]
+            read(r",\s*")
+        read(r"\}\s*")
+        entries.append((key, fields))
+    return entries
+
+
+def _bibtex_fields():
+    return json.loads((_FIXTURES / "bibtex-fields.json").read_text(encoding="utf-8"))
+
+
+def test_a_brace_left_unpaired_in_a_title_does_not_break_the_entry():
+    # Escaped as "\{", the brace still opens a group for BibTeX, which then
+    # loses the fields after the title, and biber stops at the file.
+    cases = _bibtex_fields()["titles"]
+    records = pd.DataFrame({"title": [case["title"] for case in cases],
+                            "year": 2020, "publication": "J"})
+    entries = _parse_bibtex(to_bibtex(records))
+    assert [fields for _, fields in entries] == [
+        {"title": case["bibtex"], "journal": "J", "year": "2020"} for case in cases]
+
+
+def test_any_title_abstract_author_source_or_keyword_gives_an_entry_bibtex_reads():
+    alphabet = ["{", "}", "\\", "%", "$", "#", "&", "_", "~", "^", '"', "@", ",", "=",
+                ";", "|", "(", ")", ".", " ", " ", "a", "DNA", "and", "\n", "\u00a0", "\u00e9"]
+    rng = random.Random(20)
+
+    def text():
+        return ["".join(rng.choices(alphabet, k=rng.randint(1, 12))) for _ in range(300)]
+
+    records = pd.DataFrame({name: text() for name in (
+        "title", "abstract", "authors", "publication", "authkeywords", "doi")})
+    records["scopus_id"] = [str(i) for i in range(300)]
+    entries = _parse_bibtex(to_bibtex(records))
+    assert [fields["note"] for _, fields in entries] == [f"Scopus ID: {i}" for i in range(300)]
+    assert len({key for key, _ in entries}) == 300
+    # LaTeX does not count an escaped brace, and the rest must pair up for it too.
+    for _, fields in entries:
+        for name, value in fields.items():
+            assert name == "doi" or _braces_pair_up(re.sub(r"\\[{}]", "", value)), value
+
+
+def test_the_bibtex_doi_field_holds_the_doi_unescaped():
+    # biblatex prints the field literally, so "\_" would put a backslash in it.
+    cases = _bibtex_fields()["dois"]
+    entries = _parse_bibtex(to_bibtex(pd.DataFrame({"doi": [case["doi"] for case in cases]})))
+    assert [fields["doi"] for _, fields in entries] == [case["bibtex"] for case in cases]
+
+
+def test_citation_keys_differ_even_when_no_year_ends_them():
+    # "smitha", suffixed from "smith", is also the key a record by Smitha takes.
+    # A key that did not clash stays as it was.
+    for case in _bibtex_fields()["keys"]:
+        entries = _parse_bibtex(to_bibtex(pd.DataFrame({"authors": case["authors"]})))
+        assert [key for key, _ in entries] == case["keys"]
+    # Past the alphabet the suffix is a number.
+    keys = _disambiguate(["li2020"] * 28)
+    assert [keys[i] for i in (0, 1, 26, 27)] == ["li2020", "li2020a", "li2020z", "li202027"]
+    assert _disambiguate([]) == []
+
+
+def test_white_space_of_any_kind_is_folded_and_trimmed():
+    # The R suite asserts the same entry and the same RIS record.
+    records = pd.DataFrame({
+        "title": ["A\u00a0DNA study"], "authors": ["Li\u00a0X.;\u00a0Ono\u00a0Y."],
+        "doi": ["10.1/a\u00a0"], "publication": ["\u00a0"], "scopus_id": ["1\u00a0"]})
+    assert _parse_bibtex(to_bibtex(records))[0][1] == {
+        "author": "Li, X. and Ono, Y.", "title": "A {DNA} study", "doi": "10.1/a",
+        "note": "Scopus ID: 1"}
+    assert to_ris(records).split("\n") == [
+        "TY  - JOUR", "TI  - A DNA study", "AU  - Li, X.", "AU  - Ono, Y.", "DO  - 10.1/a",
+        "AN  - 2-s2.0-1", "DB  - Scopus", "N1  - Scopus ID: 1", "ER  - "]
+
+
+@pytest.mark.parametrize("export", [to_bibtex, to_ris])
+def test_a_frame_without_any_record_column_is_refused(export):
+    # Each of its rows would otherwise give an entry without a field.
+    with pytest.raises(ValueError, match=(
+            r"^records must have record columns such as scopus_id, doi or title\. "
+            r"Found 'DOI', 'Title'\.$")):
+        export(pd.DataFrame({"DOI": ["10.1/a"], "Title": ["T"]}))
