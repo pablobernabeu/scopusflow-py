@@ -154,3 +154,72 @@ def test_axes_passed_in_keep_the_layout_of_their_figure():
     plot_trend(pd.DataFrame({"year": [2018, 2019], "n": [3, 5]}), ax=ax)
     fig.canvas.draw()
     assert ax.get_position().bounds == before
+
+
+@pytest.fixture(autouse=True)
+def _close_figures():
+    """matplotlib keeps every figure open, and warns beyond twenty."""
+    yield
+    matplotlib.pyplot.close("all")
+
+
+def _ticks(axis):
+    """The ticks drawn within the view of an axis, as (position, label)."""
+    axis.figure.canvas.draw()
+    low, high = sorted(axis.get_view_interval())
+    return [(at, label.get_text())
+            for at, label in zip(axis.get_ticklocs(), axis.get_ticklabels(), strict=True)
+            if low <= at <= high]
+
+
+@pytest.mark.parametrize("n_years", [1, 2, 3, 4, 10, 12, 20, 25])
+def test_the_year_axis_marks_whole_years(n_years):
+    years = list(range(2000, 2000 + n_years))
+    cmp = pd.concat([_comparison_frame(n_topics=2).query("year == 2018").assign(year=y)
+                     for y in years])
+    for ax in (plot_trend(pd.DataFrame({"year": years, "n": [30] * n_years})),
+               plot_comparison(cmp)):
+        ticks = _ticks(ax.xaxis)
+        assert ticks
+        assert all(at == round(at) and label == f"{at:.0f}" for at, label in ticks)
+        if n_years <= 4:
+            assert [int(at) for at, _ in ticks] == years
+
+
+def test_a_single_year_stands_in_an_axis_one_year_wide():
+    ax = plot_trend(pd.DataFrame({"year": [2020], "n": [10]}))
+    assert ax.get_xlim() == (2019.5, 2020.5)
+    ax = plot_comparison(_comparison_frame(n_topics=2).query("year == 2018"))
+    assert ax.get_xlim() == (2017.5, 2018.5)
+    # The label starts clear of the point, and the band is a bar, since a filled
+    # band over one year has no width.
+    assert all(0.015 < t.xyann[0] - t.xy[0] < 0.05 for t in ax.texts if "(n =" in t.get_text())
+    bars = [c for c in ax.collections if isinstance(c, matplotlib.collections.LineCollection)]
+    assert len(bars) == 2
+    # A second trend on the same axes does not narrow them to its own year.
+    ax = plot_trend(pd.DataFrame({"year": [2010, 2020], "n": [10, 12]}))
+    plot_trend(pd.DataFrame({"year": [2015], "n": [10]}), ax=ax)
+    assert ax.get_xlim()[0] <= 2010 and ax.get_xlim()[1] >= 2020
+
+
+@pytest.mark.parametrize("largest", [1, 2, 3, 5, 10, 19, 400])
+def test_the_count_axes_mark_whole_records(largest):
+    trend = plot_trend(pd.DataFrame({"year": [2018, 2019], "n": [largest, 1]}))
+    top = plot_top(pd.DataFrame({"value": ["Carbon", "Nature"], "n": [largest, 1]}))
+    for axis in (trend.yaxis, top.xaxis):
+        ticks = _ticks(axis)
+        assert len(ticks) >= 2
+        assert all(at == round(at) for at, _ in ticks)
+
+
+def test_the_share_axis_labels_each_tick_with_its_own_value():
+    # Up to 20%, ticks at 2.5, 7.5, 12.5 and 17.5 would be labelled 2%, 8%, 12%
+    # and 18%.
+    ax = plot_comparison(_comparison_frame(n_topics=4))
+    assert ax.get_ylim()[1] == 25
+    cmp = _comparison_frame(n_topics=4)
+    cmp["reference_n"] *= 10
+    cmp["n"] *= 10
+    ax = plot_comparison(cmp)
+    assert ax.get_ylim()[1] == 20
+    assert all(label == f"{at:g}%" for at, label in _ticks(ax.yaxis))

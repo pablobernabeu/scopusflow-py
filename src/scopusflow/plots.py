@@ -39,6 +39,27 @@ def _clean_axes(ax) -> None:
     ax.spines["right"].set_visible(False)
 
 
+def _whole_ticks(axis) -> None:
+    """Put the ticks of ``axis`` at whole numbers, and otherwise where matplotlib
+    puts them by default. Years and record counts have no halves."""
+    from matplotlib.ticker import MaxNLocator
+
+    axis.set_major_locator(
+        MaxNLocator(nbins="auto", steps=[1, 2, 2.5, 5, 10], integer=True)
+    )
+
+
+def _year_axis(ax) -> None:
+    """Mark whole years along x. A single year stands in the middle of an axis
+    one year wide, where matplotlib would span a century or more round it."""
+    first, last = ax.dataLim.intervalx
+    if first == last:
+        ax.set_xlim(first - 0.5, last + 0.5)
+        ax.set_xticks([first], [f"{first:.0f}"])
+    else:
+        _whole_ticks(ax.xaxis)
+
+
 def plot_trend(trend: pd.DataFrame, ax=None):
     """Plot publication counts over time as a filled area, line and points.
 
@@ -73,6 +94,8 @@ def plot_trend(trend: pd.DataFrame, ax=None):
     ax.plot(years, counts, color=_TREND_COLOUR, linewidth=2)
     ax.scatter(years, counts, color=_TREND_COLOUR, s=18, zorder=3)
     ax.set_ylim(bottom=0)
+    _year_axis(ax)
+    _whole_ticks(ax.yaxis)
     ax.set_xlabel("Year")
     ax.set_ylabel("Records")
     note = _incomplete_note(years, trend.attrs.get("retrieved_at"))
@@ -117,6 +140,7 @@ def plot_top(top: pd.DataFrame, ax=None):
     # R plot's label-width-derived axis expansion.
     ax.margins(x=0.04 + 0.024 * max(len(lab) for lab in labels))
     ax.set_xlim(left=0)
+    _whole_ticks(ax.xaxis)
     ax.set_xlabel("Records")
     ax.set_ylabel("")
     _clean_axes(ax)
@@ -275,6 +299,7 @@ def plot_comparison(comparison: pd.DataFrame, highlight=None, interval: bool = T
     cmap = plt.get_cmap("viridis")
     spread = max(len(topics) - 1, 1)
     has_band = interval and {"n", "reference_n"}.issubset(df.columns)
+    one_year = df["year"].nunique() == 1
     label_points = []
 
     for i, topic in enumerate(topics):
@@ -288,7 +313,11 @@ def plot_comparison(comparison: pd.DataFrame, highlight=None, interval: bool = T
             width = 1.4
         if has_band and (highlight is None or is_hi):
             lo, up = _wilson(sub["n"].to_numpy(), sub["reference_n"].to_numpy())
-            ax.fill_between(sub["year"], lo, up, color=colour, alpha=0.16, linewidth=0)
+            if one_year:
+                # A filled band over one year has no width, so it is a bar.
+                ax.vlines(sub["year"], lo, up, color=colour, alpha=0.16, linewidth=11)
+            else:
+                ax.fill_between(sub["year"], lo, up, color=colour, alpha=0.16, linewidth=0)
         ax.plot(sub["year"], sub["comparison_percentage"], color=colour,
                 linewidth=width, label=_label(topic))
         ax.scatter(sub["year"], sub["comparison_percentage"], color=colour, s=14, zorder=3)
@@ -330,7 +359,10 @@ def plot_comparison(comparison: pd.DataFrame, highlight=None, interval: bool = T
     anns, label_xs, label_y_true = [], [], []
     if to_label:
         years = df["year"]
-        dx = (float(years.max()) - float(years.min())) * 0.015 + 0.1
+        span = float(years.max()) - float(years.min())
+        # A single year has no span to scale the gap by, so it takes the width
+        # of one year.
+        dx = span * 0.015 + 0.1 if span > 0 else 0.02
         for x, y_true, topic, colour, _is_hi in to_label:
             # No leader line: where labels converge they are nudged apart, and a
             # leader to a nudged label then cuts across the neighbouring labels'
@@ -345,6 +377,8 @@ def plot_comparison(comparison: pd.DataFrame, highlight=None, interval: bool = T
             label_y_true.append(y_true)
     ax.set_xlabel("")
     ax.set_ylabel("Share of reference records")
+    _year_axis(ax)
+    _whole_ticks(ax.yaxis)
     ax.yaxis.set_major_formatter(mticker.PercentFormatter(xmax=100, decimals=0))
     ax.set_title("Topic share within a reference literature, over time",
                  loc="left", fontsize=12, pad=22)
