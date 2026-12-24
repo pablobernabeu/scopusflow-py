@@ -147,7 +147,13 @@ def test_a_saved_figure_keeps_its_labels_and_notes():
     sets = pd.DataFrame({
         "label": ["semantic priming", "semantic priming × mental simulation"],
         "n": [6600, 18], "type": ["concept", "intersection"]})
-    assert _on_the_page(plot_scopus_intersections(sets))
+    ax = plot_scopus_intersections(sets)
+    assert _on_the_page(ax)
+    # The legend stands clear of both rows.
+    legend = ax.get_legend().get_window_extent()
+    for y, n in enumerate((18, 6600)):
+        x, y = ax.transData.transform((n, y))
+        assert not (legend.x0 < x + 40 and legend.y0 < y < legend.y1)
 
 
 def test_axes_passed_in_keep_the_layout_of_their_figure():
@@ -269,6 +275,11 @@ def test_long_topic_names_are_wrapped_rather_than_cut(recwarn):
     assert not [w for w in recwarn if "constrained_layout" in str(w.message)]
 
 
+def _columns(legend):
+    # Named _ncol before matplotlib 3.6.
+    return legend._ncols if hasattr(legend, "_ncols") else legend._ncol
+
+
 def test_a_legend_of_many_topics_fits_the_axes():
     def legend_of(names, **kwargs):
         ax = plot_comparison(_named(names), **kwargs)
@@ -280,9 +291,9 @@ def test_a_legend_of_many_topics_fits_the_axes():
     short = [f"further topic {i}" for i in range(10)]
     long = [f"{name} in energy storage and conversion" for name in short]
     longer = [f"{name} and in the recovery of heat from industry" for name in long]
-    assert legend_of(short)._ncols == 2
+    assert _columns(legend_of(short)) == 2
     for legend_inside in (False, True):
-        assert legend_of(long, legend_inside=legend_inside)._ncols == 1
+        assert _columns(legend_of(long, legend_inside=legend_inside)) == 1
         wrapped = legend_of(longer, legend_inside=legend_inside)
         assert all("\n" in t.get_text() for t in wrapped.get_texts())
     # Eight names that take three lines each cannot stand one above the other.

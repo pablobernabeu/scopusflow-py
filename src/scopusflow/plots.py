@@ -610,7 +610,8 @@ def plot_scopus_intersections(x, highlight=None, highlight_label=None, ax=None):
                 va="center", ha="left", fontsize=8, color="#4d4d4d")
 
     ax.set_yticks(range(len(df)))
-    ax.set_yticklabels([_wrap(str(label), 45) for label in df["label"]])
+    names = [_wrap(str(label), 45) for label in df["label"]]
+    ax.set_yticklabels(names)
     ax.set_xscale("log")
     ax.set_xlim(lo, hi)
     ax.xaxis.set_major_formatter(
@@ -618,8 +619,11 @@ def plot_scopus_intersections(x, highlight=None, highlight_label=None, ax=None):
     )
     ax.xaxis.set_minor_formatter(NullFormatter())
     ax.set_xlabel("Records (log scale)")
-    # Wrapped where long row names leave the axes narrower than the title.
-    ax.set_title("Records matching each concept and intersection", wrap=True)
+    # Broken where long row names leave the axes narrower than the title. A line
+    # that matplotlib wraps itself gets no room in its earlier versions.
+    long = max(len(line) for name in names for line in name.split("\n")) > 25
+    ax.set_title("Records matching each concept" + ("\n" if long else " ")
+                 + "and intersection", wrap=True)
     _clean_axes(ax)
 
     present = [g for g in ("concept", "intersection", "highlight")
@@ -630,5 +634,6 @@ def plot_scopus_intersections(x, highlight=None, highlight_label=None, ax=None):
         for g in present
     ]
     if handles:
-        ax.legend(handles=handles, loc="upper left", frameon=False, fontsize=8)
+        # The lowest row has the smallest count, which leaves this corner free.
+        ax.legend(handles=handles, loc="lower right", frameon=False, fontsize=8)
     return ax
