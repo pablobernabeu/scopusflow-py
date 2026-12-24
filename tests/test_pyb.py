@@ -18,6 +18,7 @@ import time
 import warnings
 from configparser import ConfigParser
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 
@@ -223,6 +224,35 @@ def test_a_lone_entry_sent_as_a_bare_object_is_one_record(scopus_api):
     assert out.attrs["total_results"] == 1
 
 
+def _search_replies():
+    fixture = Path(__file__).resolve().parent / "fixtures" / "search-replies.json"
+    return json.loads(fixture.read_text(encoding="utf-8"))["cases"]
+
+
+@pytest.mark.parametrize("case", _search_replies(), ids=lambda case: case["name"])
+def test_each_reply_of_the_shared_fixture_gives_the_records_both_twins_return(
+    scopus_api, monkeypatch, case
+):
+    # The R suite reads the same file and must return the same records.
+    import pandas as pd
+    import pybliometrics.superclasses.base as base
+
+    import scopusflow as sf
+
+    monkeypatch.setattr(base, "get_content", lambda *args, **kwargs: _Response(
+        {"search-results": json.loads(json.dumps(case["reply"]))}))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        out = sf.fetch_plan(sf.SearchPlan("x"))
+    assert len(out) == len(case["expected"])
+    for i, expected in enumerate(case["expected"]):
+        for column, value in expected.items():
+            if value is None:
+                assert pd.isna(out.loc[i, column]), column
+            else:
+                assert out.loc[i, column] == value, column
+
+
 def test_a_reply_that_cannot_be_read_names_its_cell(scopus_api):
     import scopusflow as sf
 
@@ -311,7 +341,6 @@ def test_a_complete_harvest_lists_the_authors_the_r_twin_lists(scopus_api):
     # author_names string the fixture records, and the authors column built
     # from it, are both held to what pybliometrics does. The R suite parses
     # the same entry, byte for byte, and expects the same string.
-    from pathlib import Path
 
     from pybliometrics.scopus import ScopusSearch
 
@@ -361,7 +390,6 @@ def test_an_extended_harvest_reads_the_fields_pybliometrics_builds(scopus_api, v
     # shared fixture records, and the row built from them, are both held to
     # what pybliometrics does. The R suite parses the same entries, byte for
     # byte, and expects the same rows.
-    from pathlib import Path
 
     from pybliometrics.scopus import ScopusSearch
 
@@ -520,8 +548,6 @@ def test_a_keyword_without_text_leaves_the_record_through_the_real_parser(abstra
 
 
 def _idxterms_cases():
-    from pathlib import Path
-
     path = Path(__file__).parent / "fixtures" / "abstract-idxterms.json"
     return json.loads(path.read_text(encoding="utf-8"))["cases"]
 

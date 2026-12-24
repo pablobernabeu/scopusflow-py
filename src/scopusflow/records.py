@@ -102,6 +102,13 @@ def _citations(cited) -> int | pd._libs.missing.NAType:
     return int(cited)
 
 
+def _cover_date(date):
+    """The cover date as text. The Search API can send it as a list holding one
+    object with the date under ``"$"``, which pybliometrics reads. This reads
+    that object sent bare, the form Elsevier's JSON can give a one-item list."""
+    return date.get("$") if isinstance(date, dict) else date
+
+
 def _year(date) -> int | pd._libs.missing.NAType:
     if not date:
         return pd.NA
@@ -286,7 +293,7 @@ def to_records(
     columns = _record_columns(view, fields)
     rows = []
     for i, r in enumerate(results or [], start=1):
-        date = _get(r, "coverDate")
+        date = _cover_date(_get(r, "coverDate"))
         row = {
             "entry_number": i,
             "scopus_id": _scopus_id(_get(r, "eid")),
