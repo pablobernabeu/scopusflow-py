@@ -234,6 +234,22 @@ def _reference(position):
     )
 
 
+def test_include_takes_one_name_as_a_string(monkeypatch):
+    # The string was read letter by letter, and refused with a message that
+    # lists the very name it held.
+    document = types.SimpleNamespace(
+        eid="2-s2.0-1", doi="10.1/a", title="T", description="A.",
+        publicationName="J", coverDate="2020-01-01", citedby_count="1",
+        references=[_reference(1)], refcount="1",
+    )
+    _stand_in(monkeypatch, lambda ident: document)
+    one = scopus_abstract("10.1/a", view="REF", include="references")
+    listed = scopus_abstract("10.1/a", view="REF", include=("references",))
+    assert list(one.columns) == list(listed.columns) == [*ABSTRACT_COLUMNS, "references"]
+    with pytest.raises(ValueError, match="include must name only"):
+        scopus_abstract("10.1/a", view="REF", include="reference")
+
+
 def test_a_short_reference_list_served_from_its_checkpoint_warns_again(
     monkeypatch, tmp_path
 ):

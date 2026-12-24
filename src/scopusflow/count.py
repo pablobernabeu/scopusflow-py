@@ -20,8 +20,8 @@ def _count_query(query: str, years: Sequence[int] | None = None,
     would otherwise regroup it (see :func:`scopusflow.query._and_clause`).
     """
     q = wrap_field(query, field)
-    if years:
-        ys = sorted(set(_check_years(years)))
+    ys = sorted(set(_check_years(years) or []))
+    if ys:
         if len(ys) == 1:
             q = _and_clause(q, f"PUBYEAR IS {ys[0]}")
         else:

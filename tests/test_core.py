@@ -250,6 +250,32 @@ def test_every_entry_point_refuses_the_years_the_r_twin_refuses(bad):
         scopus_intersections({"a": "x"}, years=bad)
 
 
+def test_the_counts_take_years_in_any_sequence(monkeypatch):
+    # An array has no single truth value, so testing it as one raised
+    # ValueError here where the other functions that take years accept it.
+    import numpy as np
+    import pandas as pd
+
+    from scopusflow import intersections
+    from scopusflow.count import _count_query
+
+    seen = []
+    monkeypatch.setattr(intersections, "scopus_count",
+                        lambda query, years, **kwargs: seen.append(years) or 1)
+    span = "x AND PUBYEAR AFT 2019 AND PUBYEAR BEF 2026"
+    for years in (range(2020, 2026), np.arange(2020, 2026), pd.Series(range(2020, 2026))):
+        assert _count_query("x", years=years) == span
+        out = intersections.scopus_intersections({"A": "alpha"}, years=years)
+        assert out.attrs["years"] == [2020, 2021, 2022, 2023, 2024, 2025]
+    assert _count_query("x", years=np.array([2020])) == "x AND PUBYEAR IS 2020"
+    # An empty sequence of any kind sets no limit, as None does.
+    for years in (None, [], np.array([], dtype=int), pd.Series([], dtype=int)):
+        assert _count_query("x", years=years) == "x"
+        assert intersections.scopus_intersections(
+            {"A": "alpha"}, years=years).attrs["years"] is None
+    assert seen[-1] is None
+
+
 def _use_search(monkeypatch, search_class):
     import sys
     import types

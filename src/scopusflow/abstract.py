@@ -383,7 +383,7 @@ def scopus_abstract(
     ids,
     by: str = "doi",
     view: str = "META_ABS",
-    include: tuple[str, ...] = (),
+    include: str | tuple[str, ...] = (),
     cache_dir: str | None = None,
     resume: bool = True,
     **kwargs,
@@ -410,9 +410,10 @@ def scopus_abstract(
 
     ``include`` names extra fields to retrieve in the same request: any of
     ``"references"``, ``"keywords"`` (the author keywords) and ``"index_terms"``
-    (the index keywords Scopus assigns). "references" needs Abstract Retrieval's
-    "FULL" or "REF" view, and "keywords" needs the "FULL" view, since the other
-    views carry no author keywords. "index_terms" needs "FULL" as well. Any
+    (the index keywords Scopus assigns). One name can be given as a string, as
+    in ``include="references"``, and several as a tuple or list. "references"
+    needs Abstract Retrieval's "FULL" or "REF" view, and "keywords" needs the
+    "FULL" view, since the other views carry no author keywords. "index_terms" needs "FULL" as well. Any
     other combination raises ``ValueError`` before a request. Both views are an
     entitlement separate from ordinary abstract access and from Scopus Search
     access. Elsevier's documentation says that some fields, such as the index
@@ -530,7 +531,7 @@ def scopus_abstract(
     """
     if by not in _ID_TYPES:
         raise ValueError("by must be one of 'doi', 'eid', 'scopus_id'.")
-    include = tuple(include) if include else ()
+    include = (include,) if isinstance(include, str) else tuple(include or ())
     if not set(include) <= _KNOWN_INCLUDE:
         raise ValueError(
             "include must name only 'references', 'keywords' and 'index_terms'."
