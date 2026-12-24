@@ -3,10 +3,13 @@ the page built in this process, which needs NiceGUI and skips without it (no
 server, no network)."""
 
 import ast
+import asyncio
+import contextlib
 import logging
 import pathlib
 import re
 import sys
+import threading
 import types
 import warnings
 
@@ -1139,6 +1142,197 @@ def test_a_short_harvest_leaves_a_note_above_its_records(monkeypatch):
         assert "but the harvest may be incomplete" in message
         assert options["type"] == "warning"
         assert options["close_button"] is True
+
+
+# ---- The page in NiceGUI's own simulation of a browser --------------------
+
+@contextlib.asynccontextmanager
+async def _simulated_tab(monkeypatch):
+    """Open the app's page as a browser tab would, in this process, and yield
+    NiceGUI's simulated user and the page's client. Leaving the context stops
+    the app. No server is started."""
+    simulation = pytest.importorskip("nicegui.testing.user_simulation")
+    from nicegui import Client, ui
+
+    import scopusflow.app as app
+
+    modules = dict(sys.modules)
+    try:
+        async with simulation.user_simulation(lambda: None) as user:
+            monkeypatch.setattr(ui, "run", lambda *args, **kwargs: None)
+            app.launch(show=False)
+            client = await user.open("/")
+            if not getattr(client, "_socket_to_document_id", None):
+                pytest.skip("this NiceGUI keeps a client's connections elsewhere")
+            # What a closed tab is given to come back, kept short for the test.
+            client.page.reconnect_timeout = 0.3
+            yield user, client
+    finally:
+        # The simulation forgets every module that defines a page, and a page
+        # left behind would stand in for the one _build_page() needs.
+        sys.modules.update(modules)
+        for page in list(Client.instances.values()):
+            page.delete()
+
+
+def _drop_connection(client):
+    """Drop the tab's connection and return what it needs to come back."""
+    socket, document = next(iter(client._socket_to_document_id.items()))
+    client.handle_disconnect(socket)
+    return {"client_id": client.id, "tab_id": client._pinned_tab_id, "document_id": document}
+
+
+class _HeldHarvest:
+    """A live harvest of three year-cells whose third search waits to be let
+    go, so a test can act while a cell is in flight. ``sessions`` is the folder
+    that holds a folder of checkpoints per session."""
+
+    def __init__(self, monkeypatch, sessions):
+        self.sessions = sessions
+        self._reached, self._go = threading.Event(), threading.Event()
+        _stand_in_search(monkeypatch, total=1)
+        scopus = sys.modules["pybliometrics.scopus"]
+        search, sent = scopus.ScopusSearch, []
+
+        def held_search(query, **kwargs):
+            sent.append(query)
+            if len(sent) == 3:
+                self._reached.set()
+                self._go.wait(20)
+            return search(query, **kwargs)
+
+        monkeypatch.setattr(scopus, "ScopusSearch", held_search)
+
+    async def start(self, client):
+        """Click Fetch records on the page and wait for the third search."""
+        elements = list(client.elements.values())
+        next(e for e in _of_type(elements, "Switch")
+             if e.text == "Demo mode (no key needed)").value = False
+        next(e for e in _of_type(elements, "Input")
+             if e._props.get("label") == "Scopus API key").value = "a-key"
+        _of_type(elements, "Range")[0].value = {"min": 2017, "max": 2019}
+        _click(next(e for e in _of_type(elements, "Button") if e.text == "Fetch records"))
+        await _until(self._reached.is_set)
+        assert len(self.checkpoints()) == 2
+
+    def let_go(self):
+        self._go.set()
+
+    def checkpoints(self):
+        return [p for p in self.sessions.rglob("cell-*") if p.suffix != ".json"]
+
+
+async def _until(condition):
+    """Wait, for ten seconds at most, until ``condition()`` holds."""
+    for _ in range(100):
+        if condition():
+            return
+        await asyncio.sleep(0.1)
+    raise AssertionError("the page never got there")
+
+
+@pytest.fixture
+def held_harvest(monkeypatch, tmp_path):
+    pytest.importorskip("nicegui")
+    pytest.importorskip("matplotlib")
+    import tempfile
+
+    import scopusflow.app as app
+
+    monkeypatch.setattr(app, "_init_key", lambda key: None)
+    monkeypatch.setattr(app, "_OPEN_SESSIONS", set(), raising=False)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    harvest = _HeldHarvest(monkeypatch, tmp_path / "scopusflow-app")
+    yield harvest
+    harvest.let_go()
+
+
+def test_a_dropped_connection_leaves_the_harvest_and_its_checkpoints(
+        monkeypatch, held_harvest):
+    # NiceGUI 3 and later call a client's disconnect handlers whenever its
+    # connection drops, so a tab that came straight back had lost its harvest
+    # and the checkpoints that would have resumed it.
+    async def drop_and_return():
+        from nicegui.nicegui import _on_handshake
+
+        async with _simulated_tab(monkeypatch) as (user, client):
+            await held_harvest.start(client)
+            await _on_handshake("test-second-socket", _drop_connection(client))
+            assert len(held_harvest.checkpoints()) == 2
+            held_harvest.let_go()
+            await _until(lambda: user.notify.messages)
+            return user.notify.messages, len(held_harvest.checkpoints())
+
+    assert asyncio.run(drop_and_return()) == (["Retrieved 3 records."], 3)
+
+
+def test_closing_the_tab_stops_the_harvest_and_removes_its_checkpoints(
+        monkeypatch, held_harvest):
+    import scopusflow.app as app
+
+    failures = []
+
+    async def close_the_tab():
+        from nicegui import app as nicegui_app
+
+        async with _simulated_tab(monkeypatch) as (user, client):
+            nicegui_app.on_exception(failures.append)
+            await held_harvest.start(client)
+            folder = held_harvest.checkpoints()[0].parent
+            _drop_connection(client)
+            await _until(lambda: client.is_deleted)
+            assert list(held_harvest.sessions.iterdir()) == []
+            # The cell in flight writes its checkpoint while the folder is being
+            # removed, which leaves the folder in place.
+            folder.mkdir(parents=True)
+            held_harvest.let_go()
+            await _until(lambda: list(held_harvest.sessions.iterdir()) == [])
+            await asyncio.sleep(0.2)
+
+    asyncio.run(close_the_tab())
+    # A harvest that ends after its page has gone reports nothing on it.
+    assert failures == []
+    assert app._OPEN_SESSIONS == set()
+
+
+@pytest.mark.filterwarnings("ignore:The checkpoint for cell 3 could not be written")
+def test_stopping_the_app_with_a_tab_open_removes_its_checkpoints(
+        monkeypatch, held_harvest):
+    # A page is deleted only once its tab has stayed away for a while, which a
+    # stopping app does not wait for, so its shutdown closes the open sessions.
+    async def stop_the_app():
+        async with _simulated_tab(monkeypatch) as (user, client):
+            await held_harvest.start(client)
+        assert list(held_harvest.sessions.iterdir()) == []
+        # The cell in flight ends on a thread of its own, with nowhere to write.
+        held_harvest.let_go()
+        await asyncio.sleep(0.5)
+        assert list(held_harvest.sessions.iterdir()) == []
+
+    asyncio.run(stop_the_app())
+
+
+def test_the_session_ends_with_its_page_under_nicegui_2_as_well(monkeypatch, tmp_path):
+    # NiceGUI 2 has no on_delete, and calls on_disconnect only once the tab has
+    # stayed away for the reconnect timeout.
+    pytest.importorskip("nicegui")
+    import tempfile
+
+    from nicegui import Client
+
+    import scopusflow.app as app
+
+    monkeypatch.setattr(app, "_OPEN_SESSIONS", set())
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    if hasattr(Client, "on_delete"):
+        monkeypatch.delattr(Client, "on_delete")
+    ended = []
+    monkeypatch.setattr(Client, "on_disconnect", lambda self, handler: ended.append(handler))
+    _build_page(monkeypatch)
+    assert len(ended) == 1
+    assert app._OPEN_SESSIONS == set(ended)
+    ended[0]()
+    assert app._OPEN_SESSIONS == set()
 
 
 def test_a_size_note_goes_when_the_plan_changes(monkeypatch):

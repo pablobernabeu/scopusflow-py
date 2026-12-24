@@ -327,6 +327,24 @@ def _keyless_config() -> str:
     return path
 
 
+# The clean-up of each page whose session has not ended, and of any whose
+# checkpoints could not all be removed. A page drops its own once it is done.
+_OPEN_SESSIONS: set = set()
+
+
+def _close_sessions() -> None:
+    """End every session still open, as the closing of its tab would."""
+    for close in list(_OPEN_SESSIONS):
+        close()
+
+
+# As for the pybliometrics folder: NiceGUI's shutdown hook closes the sessions
+# when the server shuts down with tabs open, and this covers an exit that
+# bypasses it. It also runs once a harvest's thread has ended, so it removes a
+# checkpoint that thread was writing as the server shut down.
+atexit.register(_close_sessions)
+
+
 def _init_key(key: str) -> None:
     """Give pybliometrics the pasted key, held in memory and never written.
 
@@ -368,6 +386,7 @@ def launch(host: str = "127.0.0.1", port: int = 8080, show: bool = True,
     this_year = datetime.date.today().year
     demo_first, demo_last = _demo_year_span()
     nicegui_app.on_shutdown(_remove_pyb_dir)
+    nicegui_app.on_shutdown(_close_sessions)
 
     @ui.page("/")
     def index():  # a fresh page scope per client
@@ -380,12 +399,15 @@ def launch(host: str = "127.0.0.1", port: int = 8080, show: bool = True,
         # "busy" names the long job in flight, "fetch", "count" or "compare",
         # or is None. One runs at a time: all three drive the process-wide key
         # and the one "scopusflow" logger, whose lines would otherwise reach
-        # both log pumps at once.
-        job = {"busy": None, "stop": False, "records": None, "timer": None}
+        # both log pumps at once. "closed" is set when the session ends, after
+        # which the page's elements are gone and a job still running has
+        # nothing to report to.
+        job = {"busy": None, "stop": False, "records": None, "timer": None,
+               "closed": False}
         # Harvest checkpoints live under the temp directory (not the working
         # directory) so search terms do not linger on disk. The base is shared
         # by every open tab, so each page scope keys its checkpoints under its
-        # own per-session subdirectory and, when the tab closes, removes only
+        # own per-session subdirectory and, when the session ends, removes only
         # that: removing the base would delete another session's checkpoints
         # mid-harvest.
         session_dir = app_session_dir(
@@ -400,10 +422,11 @@ def launch(host: str = "127.0.0.1", port: int = 8080, show: bool = True,
         cmp_handler = _QueueHandler(cmp_log_queue)
         cmp_handler.setFormatter(logging.Formatter("%(message)s"))
 
-        # When the user closes the tab, stop a running harvest (so a real fetch
-        # does not keep spending quota) and tear down the log pump at once.
-        def _on_disconnect():
-            job["stop"] = True
+        # When the session ends, stop a running harvest (so a real fetch does not
+        # keep spending quota), tear down the log pump and remove the session's
+        # checkpoints.
+        def _close_session():
+            job["stop"] = job["closed"] = True
             if job["timer"] is not None:
                 try:
                     job["timer"].cancel()
@@ -413,8 +436,19 @@ def launch(host: str = "127.0.0.1", port: int = 8080, show: bool = True,
             scopus_logger.removeHandler(handler)
             scopus_logger.removeHandler(cmp_handler)
             shutil.rmtree(session_dir, ignore_errors=True)
+            if not os.path.exists(session_dir):
+                _OPEN_SESSIONS.discard(_close_session)
 
-        ui.context.client.on_disconnect(_on_disconnect)
+        # A session ends when its tab has closed, not when its connection drops:
+        # a browser that loses the connection for a moment takes the same page
+        # up again. NiceGUI 3 and later delete the page only once the browser has
+        # stayed away for the reconnect timeout, and call on_disconnect at every
+        # drop. NiceGUI 2 has no on_delete, and its on_disconnect waits for that
+        # timeout itself. A page still open when the app stops is closed by
+        # _close_sessions().
+        _OPEN_SESSIONS.add(_close_session)
+        client = ui.context.client
+        getattr(client, "on_delete", client.on_disconnect)(_close_session)
 
         # The family's palette, so that the buttons, focus rings and progress
         # bars are drawn in a primary that text can be read on (see
@@ -629,10 +663,14 @@ def launch(host: str = "127.0.0.1", port: int = 8080, show: bool = True,
                     sf.scopus_count, _query(), yrs,
                     field_in.value or None, view_in.value
                 )
+                if job["closed"]:
+                    return
                 size_label.text = (
                     f"This query matches {n:,} records across {cells} {unit}{span}."
                 )
             except Exception as exc:
+                if job["closed"]:
+                    return
                 size_label.text = ""
                 ui.notify(f"Could not size the search: {exc}", type="negative")
             finally:
@@ -802,6 +840,8 @@ def launch(host: str = "127.0.0.1", port: int = 8080, show: bool = True,
                     records, warned = await run.io_bound(
                         _fetch_worker, plan, cache, lambda: job["stop"]
                     )
+                if job["closed"]:
+                    return
                 job["records"] = records
                 progress.set_value(1.0)
                 try:
@@ -820,6 +860,8 @@ def launch(host: str = "127.0.0.1", port: int = 8080, show: bool = True,
                 short = app_incomplete_note(records) is not None
                 ui.notify(message, type=kind, multi_line=short, close_button=short)
             except Exception as exc:  # report any failure in the UI, never crash
+                if job["closed"]:
+                    return
                 logger.info("Error: %s", exc)
                 progress.set_value(0)
                 progress.visible = False
@@ -827,12 +869,17 @@ def launch(host: str = "127.0.0.1", port: int = 8080, show: bool = True,
             finally:
                 if timer is not None:
                     timer.cancel()
-                _drain()
                 scopus_logger.removeHandler(handler)
                 job["timer"] = None
                 job["busy"] = None
-                progress_label.text = ""
-                fetch_btn.enable()
+                if job["closed"]:
+                    # The cell in flight as the session ended may have written
+                    # its checkpoint while the folder was being removed.
+                    _close_session()
+                else:
+                    _drain()
+                    progress_label.text = ""
+                    fetch_btn.enable()
 
         def on_cancel():
             if job["busy"] == "fetch":
@@ -881,6 +928,8 @@ def launch(host: str = "127.0.0.1", port: int = 8080, show: bool = True,
                         sf.compare_topics, _query(), terms, yrs,
                         field_in.value or None, view_in.value,
                     )
+                if job["closed"]:
+                    return
                 cmp_progress.set_value(1.0)
                 with compare_results:
                     import matplotlib
@@ -920,17 +969,20 @@ def launch(host: str = "127.0.0.1", port: int = 8080, show: bool = True,
                             cmp.to_csv(index=False), "scopus-comparison.csv"),
                     ).props("outline size=sm")
             except Exception as exc:
+                if job["closed"]:
+                    return
                 compare_results.clear()
                 ui.notify(f"Comparison failed: {exc}", type="negative")
             finally:
                 if timer is not None:
                     timer.cancel()
-                _cmp_drain()
                 scopus_logger.removeHandler(cmp_handler)
-                cmp_progress.visible = False
-                cmp_progress_label.text = ""
                 job["busy"] = None
-                cmp_btn.enable()
+                if not job["closed"]:
+                    _cmp_drain()
+                    cmp_progress.visible = False
+                    cmp_progress_label.text = ""
+                    cmp_btn.enable()
 
     ui.run(host=host, port=port, show=show, reload=reload, title="scopusflow")
 
