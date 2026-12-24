@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 import numpy as np
 import pandas as pd
 
-from ._provenance import as_datetime
+from ._provenance import as_datetime, records_retrieved
 from .diff import _clean_one
 from .records import RECORD_COLUMNS
 
@@ -56,9 +57,9 @@ def _identifier(value) -> str | None:
     return str(value).strip() or None
 
 
-def _record_groups(frame: pd.DataFrame, rule: str) -> tuple[list[str], int]:
-    """One group key per record under ``rule``, and the number of DOIs that
-    records with two or more different identifiers carry.
+def _record_groups(frame: pd.DataFrame, rule: str) -> tuple[list[str], list[str]]:
+    """One group key per record under ``rule``, and the DOIs that records with
+    two or more different identifiers carry, sorted.
 
     Records with the same key are one record, and the first of them is kept.
     DOIs are compared as :func:`scopusflow.diff.extract_dois` compares them,
@@ -76,10 +77,10 @@ def _record_groups(frame: pd.DataFrame, rule: str) -> tuple[list[str], int]:
             carriers = owners.setdefault(doi, [])
             if ident not in carriers:
                 carriers.append(ident)
-    conflicts = sum(len(carriers) > 1 for carriers in owners.values())
+    shared = sorted(doi for doi, carriers in owners.items() if len(carriers) > 1)
 
     if rule == "id_then_doi":
-        return list(_legacy_key(frame)), conflicts
+        return list(_legacy_key(frame)), shared
 
     if rule == "id_or_shared_doi":
         keys = []
@@ -95,7 +96,7 @@ def _record_groups(frame: pd.DataFrame, rule: str) -> tuple[list[str], int]:
                 keys.append(f"doi:{doi}")
             else:
                 keys.append(f"row:{row}")
-        return keys, conflicts
+        return keys, shared
 
     # "id_or_doi": connected components over both keys, each labelled by its
     # first record, since a union always hangs the later root on the earlier.
@@ -117,7 +118,7 @@ def _record_groups(frame: pd.DataFrame, rule: str) -> tuple[list[str], int]:
                 parent[max(a, b)] = min(a, b)
             else:
                 first[value] = row
-    return [f"set:{root(row)}" for row in range(len(ids))], conflicts
+    return [f"set:{root(row)}" for row in range(len(ids))], shared
 
 
 def _without_attrs(frame: pd.DataFrame) -> pd.DataFrame:
@@ -179,6 +180,51 @@ def _bind_provenance(out: pd.DataFrame, frames: list[pd.DataFrame]) -> None:
             out.attrs[name] = values.pop()
 
 
+@dataclass
+class _Earlier:
+    """What the inputs of a merge recorded of the merges that made them."""
+
+    n_removed: int = 0
+    rules: list[str] = field(default_factory=list)
+    shared_dois: list[str] = field(default_factory=list)
+    filtered: bool = False
+
+
+def _earlier_merges(frames: list[pd.DataFrame]) -> _Earlier:
+    """The duplicates removed by earlier merges of the inputs, the rules that
+    matched them and the DOIs shared across identifiers.
+
+    A cumulative set is built by merging each update into the last set, and the
+    duplicates removed on the way are part of its record. A set that has lost
+    records since it was merged brings none of it, because its parts may be
+    merged again, and each would bring the same counts. ``filtered`` then says
+    that the count of records supplied leaves some out, as it does for a harvest
+    that has lost records since it was retrieved. The R twin's
+    ``scopus_earlier_merges()`` reads the same.
+    """
+    out = _Earlier()
+    for frame in frames:
+        merge = frame.attrs.get("combined")
+        if not merge:
+            retrieved = records_retrieved(frame)
+            out.filtered = out.filtered or (retrieved is not None and len(frame) < retrieved)
+            continue
+        out.filtered = out.filtered or bool(merge.get("filtered"))
+        if merge.get("n_out") != len(frame):
+            out.filtered = True
+            continue
+        out.n_removed += int(merge["n_removed"])
+        if merge.get("deduplicated"):
+            # A set merged by the R twin's 0.4.0 records no rule, and had only
+            # this one.
+            rules = merge.get("rule") or "id_then_doi"
+            rules = [rules] if isinstance(rules, str) else rules
+            out.rules += [r for r in rules if r is not None and r not in out.rules]
+            out.shared_dois += [d for d in merge.get("shared_dois") or []
+                                if d not in out.shared_dois]
+    return out
+
+
 def scopus_combine(*sets, dedupe: bool | str = False) -> pd.DataFrame:
     """Bind several record frames into one, renumbering ``entry_number``.
 
@@ -191,6 +237,15 @@ def scopus_combine(*sets, dedupe: bool | str = False) -> pd.DataFrame:
     keeps the first record of each group, in the order the sets were given, and
     a record with neither an identifier nor a DOI cannot be matched and is
     kept.
+
+    Merging in steps gives the counts of one merge. An input that is itself a
+    merged set counts in ``n_in`` with the records that were supplied to it, so
+    the duplicates removed earlier are in ``n_removed`` too. Where the merges
+    used different rules, ``rule`` is a list of them, in order, ending in
+    ``None`` where the last merge kept every row. This holds for a set as it was
+    merged. Where records have been taken out of a set since, by a filter for
+    example, only the records it still holds are counted, and ``filtered`` is
+    ``True``.
 
     Under the default rule, records with the same Scopus identifier are one
     record, and a record without an identifier joins the identified record that
@@ -241,9 +296,11 @@ def scopus_combine(*sets, dedupe: bool | str = False) -> pd.DataFrame:
         dated from its first retrieval to its last. The merge itself is
         recorded in ``attrs["combined"]``, a dict of ``n_in``
         (records supplied), ``n_out`` (records kept), ``n_removed``,
-        ``deduplicated``, ``rule`` (the rule applied, ``None`` when none was)
-        and ``doi_conflicts`` (how many DOIs records with different
-        identifiers share, ``None`` when no rule was applied). That count
+        ``deduplicated``, ``rule`` (the rule applied, ``None`` when none was),
+        ``doi_conflicts`` (how many DOIs records with different
+        identifiers share, ``None`` when no rule was applied), ``shared_dois``
+        (those DOIs) and ``filtered`` (whether records had been taken out of an
+        input since it was retrieved or merged). The count of duplicates
         exists only at the moment of the merge, and PRISMA-S asks for it (item
         16), so [`scopus_search_report`][scopusflow.report.scopus_search_report]
         reads it back from there and states how many duplicates were removed
@@ -285,10 +342,13 @@ def scopus_combine(*sets, dedupe: bool | str = False) -> pd.DataFrame:
         raise ValueError("All inputs to scopus_combine() must be record frames.")
 
     out = pd.concat([_without_attrs(f) for f in frames], ignore_index=True)
-    n_in = len(out)
-    conflicts = None
+    earlier = _earlier_merges(frames)
+    n_in = len(out) + earlier.n_removed
+    rules = list(dict.fromkeys([*earlier.rules, rule]))
+    shared = earlier.shared_dois
     if rule is not None:
-        keys, conflicts = _record_groups(out, rule)
+        keys, now_shared = _record_groups(out, rule)
+        shared = list(dict.fromkeys([*shared, *now_shared]))
         out = out[~pd.Series(keys, dtype=object).duplicated().to_numpy()].reset_index(
             drop=True)
     if len(out):
@@ -297,13 +357,16 @@ def scopus_combine(*sets, dedupe: bool | str = False) -> pd.DataFrame:
         out = out.reindex(columns=list(out.columns) or list(RECORD_COLUMNS))
     # The rule is recorded beside the counts, since the search record has to
     # say how records were matched.
+    deduplicated = rules != [None]
     out.attrs["combined"] = {
         "n_in": n_in,
         "n_out": len(out),
         "n_removed": n_in - len(out),
-        "deduplicated": rule is not None,
-        "rule": rule,
-        "doi_conflicts": conflicts,
+        "deduplicated": deduplicated,
+        "rule": rules[0] if len(rules) == 1 else rules,
+        "doi_conflicts": len(shared) if deduplicated else None,
+        "shared_dois": shared,
+        "filtered": earlier.filtered,
     }
     _bind_provenance(out, frames)
     return out

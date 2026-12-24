@@ -10,14 +10,15 @@ Page size: unrecorded
 Paging: offset
 Date searched: 2024-01-10 09:00:00 UTC to 2025-01-10 09:00:00 UTC
 Software: scopusflow 0.3.0, 0.4.0
-Records retrieved: 149
+Records retrieved: 262
+Records in the set: 149
 Records reported as matching: unrecorded, the API's own count did not travel with this set
 Completeness: unrecorded, since the number of records the API reported as matching is not known
 Duplicates removed: 113 of 262 combined records
-Records carrying a DOI: 127 of 149
+Records carrying a DOI: 127 of the 149 in the set
 
 Cells
-  1 (year limit unrecorded): 149 retrieved, reported total unrecorded
+  1 (year limit unrecorded): 262 retrieved, reported total unrecorded
 
 PRISMA 2020 identification
   Records identified from Scopus: 262
@@ -27,7 +28,7 @@ PRISMA-S items this record supplies
   1 Database name. Scopus, searched on the Elsevier Scopus Search API.
   2 Multi-database searching. Scopus was searched on its own, not as one of several databases searched together on one platform.
   13 Dates of searches. Last searched on 2025-01-10 09:00:00 UTC; the records were retrieved between 2024-01-10 09:00:00 UTC and 2025-01-10 09:00:00 UTC.
-  15 Total records. 149 records retrieved from Scopus. The API's own count of matching records is unrecorded.
+  15 Total records. 262 records retrieved from Scopus. The API's own count of matching records is unrecorded.
   16 Deduplication. 113 duplicate records removed by scopus_combine() from 262 combined, matched on a shared Scopus identifier, or on a shared DOI where one record lacks an identifier.
 
 PRISMA-S items only you can supply
@@ -45,4 +46,4 @@ PRISMA-S items only you can supply
 
 The reporting standard is PRISMA-S (Rethlefsen et al., 2021, Systematic Reviews, 10, 39, https://doi.org/10.1186/s13643-020-01542-z), with the identification counts of the PRISMA 2020 flow diagram.
 
-The literature was searched in Scopus, on the Elsevier Scopus Search API, between 10 January 2024 and 10 January 2025. The search expression was graphene supercapacitor, and its year limit is unrecorded. The search retrieved 149 records. The API's own count of matching records was not recorded, so the harvest cannot be shown to be complete. Of the records retrieved, 127 carry a DOI. De-duplication removed 113 records from the 262 combined. The search was run with scopusflow 0.3.0, 0.4.0. The PRISMA-S items this record cannot supply, among them peer review of the strategy, grey literature and any other database searched, remain yours to report.
+The literature was searched in Scopus, on the Elsevier Scopus Search API, between 10 January 2024 and 10 January 2025. The search expression was graphene supercapacitor, and its year limit is unrecorded. The search retrieved 262 records. The API's own count of matching records was not recorded, so the harvest cannot be shown to be complete. De-duplication removed 113 records from the 262 combined. The set holds 149 records, of which 127 carry a DOI. The search was run with scopusflow 0.3.0, 0.4.0. The PRISMA-S items this record cannot supply, among them peer review of the strategy, grey literature and any other database searched, remain yours to report.

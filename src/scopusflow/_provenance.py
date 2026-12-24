@@ -76,6 +76,28 @@ def cell_totals_frame(value) -> pd.DataFrame | None:
     return None
 
 
+def records_retrieved(records: pd.DataFrame) -> int | None:
+    """How many records the searches behind a set retrieved: the sum of its
+    cells' counts or, for a merged set, which has none, the records supplied to
+    its merges.
+
+    A set that has been filtered since holds fewer. ``None`` where records had
+    been taken out of a set before it was merged, since nothing then says how
+    many the searches retrieved. A set that records no count is taken as it was
+    retrieved. The R twin's ``scopus_records_retrieved()`` counts the same.
+    """
+    merge = records.attrs.get("combined") or {}
+    if merge.get("filtered"):
+        return None
+    cells = cell_totals_frame(records.attrs.get("cell_totals"))
+    if cells is not None and len(cells):
+        counts = list(cells["n_records"])
+        retrieved = None if any(pd.isna(n) for n in counts) else sum(int(n) for n in counts)
+    else:
+        retrieved = merge.get("n_in")
+    return max(len(records), int(retrieved or 0))
+
+
 def _plain(value, name: str):
     """``value`` in a form ``json.dumps`` writes as standard JSON."""
     if value is None or isinstance(value, (bool, str)):

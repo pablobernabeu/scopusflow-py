@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `scopus_search_report()` gives the records retrieved and the records in the
+  set apart. A complete harvest that had since been filtered was called
+  incomplete, in the methods paragraph too, and the rows left were given as the
+  records identified from Scopus. After a de-duplicated merge, item 15 and the
+  paragraph gave the rows kept as the records retrieved. Re-run a record made
+  from a filtered or de-duplicated set.
+- `scopus_combine()` counts the duplicates that earlier merges removed when it
+  is given a set that is itself merged. The search record of a cumulative set
+  built in steps gave too few records identified and too few duplicates
+  removed, and after a last merge without `dedupe` it said that none had been.
+  `rule` then lists every rule applied, and `shared_dois` and `filtered` are
+  new in `attrs["combined"]`.
+- `scopus_search_report()` names the further arguments `fetch_plan()` was
+  given, such as `subj="COMP"`, and the page size set through `count`, where it
+  said that only the plan's limits applied.
+- `scopus_search_report()` no longer says that the year limit of a merged
+  harvest is unrecorded beside the expression that states it.
+
 ### Changed
 
 - In demo mode, the script the app writes says that it runs the search set up
