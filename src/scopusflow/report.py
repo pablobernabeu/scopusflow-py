@@ -113,7 +113,8 @@ class SearchReport:
     [`scopus_combine`][scopusflow.combine.scopus_combine] matched records by,
     or a list of the rules where merges differed, and the DOIs it left shared
     across identifiers. ``request_args`` holds the further arguments
-    [`fetch_plan`][scopusflow.fetch.fetch_plan] sent with every request.
+    [`fetch_plan`][scopusflow.fetch.fetch_plan] sent with every request, or a
+    list of them where merged searches differed.
 
     ``query``, ``field``, ``view``, ``page_size`` and ``partition`` are the
     plan's, and ``n_cells`` is the number of its cells. ``expression`` lists
@@ -165,7 +166,7 @@ class SearchReport:
     deduplicated: bool | None = None
     dedupe_rule: str | list[str | None] | None = None
     doi_conflicts: int | None = None
-    request_args: dict = dataclass_field(default_factory=dict)
+    request_args: dict | list = dataclass_field(default_factory=dict)
     snippet: str | None = None
     prisma: pd.DataFrame = dataclass_field(default_factory=pd.DataFrame)
 
@@ -358,8 +359,9 @@ def _build(records, plan) -> SearchReport:
     paging = records.attrs.get("paging") if records is not None else None
     # Arguments fetch_plan() was given beside the plan. A page size among them
     # replaced the plan's.
-    extra = dict(records.attrs.get("request_args") or {}) if records is not None else {}
-    count = _whole(extra.pop("count", None))
+    extra = (records.attrs.get("request_args") if records is not None else None) or {}
+    extra = [dict(a) for a in extra] if isinstance(extra, list) else dict(extra)
+    count = _whole(extra.pop("count", None)) if isinstance(extra, dict) else None
     page_size = count or (plan.page_size if plan is not None else None)
     # The years of the cells a stopped harvest ran, read from their limits as
     # the years of the plan are.
@@ -717,7 +719,8 @@ def _snippet(plan, paging=None, count=None, request_args=None) -> str | None:
     on records per cell, so a cap recorded on the frame, which the R twin's
     snippet passes, is left out here, where it would not run. ``count`` and
     ``request_args`` are the page size and the further arguments the harvest was
-    given beside the plan.
+    given beside the plan. No one call sends the different arguments of merged
+    searches, which item 9 names, so they are left out.
     """
     if plan is None:
         return None
@@ -744,7 +747,8 @@ def _snippet(plan, paging=None, count=None, request_args=None) -> str | None:
     if count:
         passed.append(f"count={count}")
     passed += [f"{name}={json.dumps(value) if isinstance(value, str) else repr(value)}"
-               for name, value in (request_args or {}).items()]
+               for name, value in
+               (request_args if isinstance(request_args, dict) else {}).items()]
     fetch = f"records = sf.fetch_plan({', '.join(passed)})"
     return (
         "import scopusflow as sf\n"
@@ -760,8 +764,20 @@ def _request_sentence(x: SearchReport) -> str | None:
     where there were none."""
     if not x.request_args:
         return None
-    args = ", ".join(f"{name}={value!r}" for name, value in x.request_args.items())
-    return f"Every request also carried {args}."
+
+    def named(args):
+        return ", ".join(f"{name}={value!r}" for name, value in args.items())
+
+    if isinstance(x.request_args, list):
+        sent = [named(args) for args in x.request_args if args]
+        listed = " or ".join(sent)
+        # A set that records no argument was sent none or lost the record.
+        if len(sent) < len(x.request_args):
+            return (f"Some of the merged searches carried further arguments ({listed}), "
+                    "and the others record none.")
+        return ("The requests of the merged searches carried different arguments: "
+                f"{listed}.")
+    return f"Every request also carried {named(x.request_args)}."
 
 
 def _year_in_expression(x: SearchReport) -> bool:
@@ -803,6 +819,9 @@ def _prisma(x: SearchReport) -> pd.DataFrame:
     # strategy is not here.
     if not x.expression:
         notes[7] = "The exact strategy, which this set does not record."
+    elif x.partition is None and _year_in_expression(x):
+        notes[7] = ("The search expression is recorded, its year limits included, "
+                    "but no plan records any other limit.")
     elif x.partition is None:
         notes[7] = ("The search expression is recorded, but no plan records the "
                     "limits it was sent with.")
@@ -828,7 +847,12 @@ def _prisma(x: SearchReport) -> pd.DataFrame:
                         "document type, language or subject area limit of its own.")
         supplied.add(9)
     else:
-        notes[8] = "Any limit applied to the search, which this set does not record."
+        known = [s for s in (
+            _year_in_expression(x) and "The year limits are in the search expression.",
+            _request_sentence(x)) if s]
+        notes[8] = " ".join([
+            *known, f"Any {'other ' if known else ''}limit applied to the search, which "
+                    "this set does not record."])
 
     notes[9] = ("Any published or validated search filter used, and where it came "
                 "from. scopusflow applies none of its own.")
@@ -1380,9 +1404,9 @@ def _render_paragraph(x: SearchReport) -> str:
         else:
             how += ", and the view and page size of the retrieval are unrecorded."
         sentences.append(how)
-        requests = _request_sentence(x)
-        if requests:
-            sentences.append(requests)
+    requests = _request_sentence(x)
+    if requests:
+        sentences.append(requests)
 
     if run:
         # How far a stopped harvest got comes before what it retrieved, which

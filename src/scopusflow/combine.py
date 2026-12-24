@@ -166,6 +166,12 @@ def _bind_provenance(out: pd.DataFrame, frames: list[pd.DataFrame]) -> None:
     never do. The paging mode and the view are claimed only when every input
     records the same one, for the same reason. A STANDARD part merged with a
     COMPLETE one holds neither first authors alone nor author lists alone.
+
+    The further arguments of the requests, such as a subject area, are kept where
+    every input was sent the same ones. Where they differ, ``request_args`` is a
+    list of the different sets of them, an empty one included, so that the search
+    record can name each. A page size is no limit on a search, and is kept only
+    where all agree on it.
     """
     stamps = [f.attrs.get("retrieved_at") for f in frames]
     if all(stamp is not None for stamp in stamps):
@@ -187,6 +193,17 @@ def _bind_provenance(out: pd.DataFrame, frames: list[pd.DataFrame]) -> None:
         values = {f.attrs.get(name) for f in frames}
         if len(values) == 1 and None not in values:
             out.attrs[name] = values.pop()
+    sent = []
+    for frame in frames:
+        args = frame.attrs.get("request_args") or {}
+        sent += [dict(a) for a in (args if isinstance(args, list) else [args])]
+    if any(args != sent[0] for args in sent):
+        filters = [{k: v for k, v in args.items() if k != "count"} for args in sent]
+        sent = [args for i, args in enumerate(filters) if args not in filters[:i]]
+    else:
+        sent = sent[:1]
+    if any(sent):
+        out.attrs["request_args"] = sent[0] if len(sent) == 1 else sent
 
 
 @dataclass
@@ -295,13 +312,15 @@ def scopus_combine(*sets, dedupe: bool | str = False) -> pd.DataFrame:
     pandas.DataFrame
         The merged records. Attributes describing a single retrieval, among
         them ``plan``, ``total_results`` and ``cell_totals``, are not carried
-        over, since a set built from several harvests is none of them. Five
-        survive a merge, each only when every input carries it.
+        over, since a set built from several harvests is none of them. Six
+        survive a merge, and the first five only when every input carries them.
         ``retrieved_at`` is the earliest of the inputs' times,
         ``retrieved_until`` the latest (an input without one counting by its
         ``retrieved_at``) and ``scopusflow_version`` a sorted list of every
         contributing version, while ``paging`` and ``view`` are kept only where
-        the inputs agree on them. The search record of a merged set is then
+        the inputs agree on them. ``request_args`` holds the further arguments
+        of the requests, such as ``subj``, or a list of them where the inputs
+        differ. The search record of a merged set is then
         dated from its first retrieval to its last. The merge itself is
         recorded in ``attrs["combined"]``, a dict of ``n_in``
         (records supplied), ``n_out`` (records kept), ``n_removed``,

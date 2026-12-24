@@ -447,3 +447,32 @@ def test_records_without_a_key_column_cannot_be_de_duplicated():
     assert len(sf.scopus_combine(a, a)) == 2
     with pytest.raises(ValueError, match="must have a scopus_id or doi column. Found 'title'"):
         sf.scopus_combine(a, a, dedupe=True)
+
+
+def test_the_arguments_of_the_requests_survive_a_merge():
+    def harvest(args=None):
+        records = sf.example_records()
+        records.attrs["request_args"] = args
+        return records
+
+    def merged(*sets):
+        out = sf.scopus_combine(*sets, dedupe=True)
+        note = sf.scopus_search_report(out).prisma["note"][8]
+        return out.attrs.get("request_args"), note
+
+    comp, maths = {"subj": "COMP"}, {"subj": "MATH"}
+    args, note = merged(harvest(comp), harvest(comp))
+    assert args == comp and "Every request also carried subj='COMP'." in note
+    args, note = merged(harvest(comp), harvest(maths))
+    assert args == [comp, maths]
+    assert ("The requests of the merged searches carried different arguments: "
+            "subj='COMP' or subj='MATH'.") in note
+    # A set without them was sent none or has lost the record.
+    args, note = merged(sf.scopus_combine(harvest(comp), harvest()), harvest(maths))
+    assert args == [comp, {}, maths]
+    assert ("Some of the merged searches carried further arguments (subj='COMP' or "
+            "subj='MATH'), and the others record none.") in note
+    # A page size is no limit, so a difference in it alone is not named.
+    assert merged(harvest({**comp, "count": 10}), harvest(comp))[0] == comp
+    args, note = merged(harvest({"count": 10}), harvest())
+    assert args is None and "merged searches" not in note

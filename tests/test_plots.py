@@ -329,3 +329,12 @@ def test_the_caption_tells_a_missing_count_from_an_empty_reference_set():
         "2 year-topic values omitted for want of reference records.",
         "3 year-topic values omitted because a count is missing."]
     assert omitted([5, 5], {"a": [1, 2]}) == []
+
+
+def test_two_close_years_are_written_in_full():
+    # matplotlib wrote 2019 and 2020 as -1 and 0 beside '+2.02e3'.
+    for years in ([2019, 2020], [1999, 2000]):
+        ax = plot_trend(pd.DataFrame({"year": years, "n": [5, 7]}))
+        labels = [label for at, label in _ticks(ax.xaxis) if at in years]
+        assert labels == [str(y) for y in years]
+        assert ax.xaxis.get_offset_text().get_text() == ""

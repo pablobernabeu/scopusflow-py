@@ -60,6 +60,11 @@ def _year_axis(ax) -> None:
         ax.set_xticks([first], [f"{first:.0f}"])
     else:
         _whole_ticks(ax.xaxis)
+        # matplotlib can write close years as an offset from a rounded one, as
+        # it did 2019 and 2020 as -1 and 0 beside '+2.02e3'.
+        formatter = ax.xaxis.get_major_formatter()
+        if hasattr(formatter, "set_useOffset"):
+            formatter.set_useOffset(False)
 
 
 def plot_trend(trend: pd.DataFrame, ax=None):

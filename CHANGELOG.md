@@ -93,10 +93,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with its own value, where ticks at 2.5 and 12.5 read 2% and 12%.
 - `plot_comparison()` and `plot_trend()` mark whole years, and give a single
   year an axis one year wide, where they marked half-years or an axis from 1900
-  to 2150. `plot_trend()` and `plot_top()` mark whole counts.
+  to 2150. They write 2019 and 2020 in full, where the axis read -1 and 0 beside
+  '+2.02e3'. `plot_trend()` and `plot_top()` mark whole counts.
 - `plot_comparison()` tells a missing count from a year without reference
   records in its caption, and `plot_trend()` names a year without a count below
   the axis, where the gap had no explanation.
+- `scopus_combine()` keeps the further arguments of the merged harvests, such
+  as `subj="COMP"`, and the search record names them, or says that they differ,
+  where it said that no subject limit was applied.
+- The search record of a merged harvest says under PRISMA-S items 8 and 9 that
+  the year limits are in the search expression, where it called every limit
+  unrecorded.
+- `compare_topics()` takes its years from a generator, where it returned an
+  empty comparison without a word.
 
 ### Changed
 

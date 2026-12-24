@@ -900,3 +900,9 @@ def test_an_expression_that_holds_its_year_limit_is_not_called_unlimited():
     assert ("The search expression was TITLE(graphene) AND PUBYEAR IS 2019; "
             "TITLE(graphene) AND PUBYEAR IS 2020, year limits included.") in para
     assert "Years: as the search expression gives them" in report.format()
+    assert report.prisma["note"][7] == (
+        "The search expression is recorded, its year limits included, but no plan "
+        "records any other limit.")
+    assert report.prisma["note"][8] == (
+        "The year limits are in the search expression. Any other limit applied to the "
+        "search, which this set does not record.")
