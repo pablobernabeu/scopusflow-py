@@ -784,6 +784,31 @@ def test_a_zero_row_checkpoint_is_not_served_to_a_different_query(monkeypatch, t
     assert len(sent) == 2
 
 
+@pytest.mark.parametrize("empty", [2019, 2020, 2021], ids=["first", "middle", "last"])
+def test_a_year_without_records_leaves_the_numbers_numeric(monkeypatch, tmp_path, empty):
+    # pandas 3 lets an empty frame's object columns settle the type of the whole,
+    # so year and citations came back as object, and nlargest() refused them.
+    class _Search:
+        def __init__(self, query, **kwargs):
+            year = int(query[-4:])
+            self.results = [] if year == empty else [
+                {"eid": f"2-s2.0-{year}", "coverDate": f"{year}-01-01", "citedby_count": year}
+            ]
+
+    _use_search(monkeypatch, _Search)
+    plan = SearchPlan("x", years=[2019, 2020, 2021], partition="year")
+    out = fetch_plan(plan, cache_dir=str(tmp_path))
+    for harvest in (out, fetch_plan(plan, cache_dir=str(tmp_path))):
+        assert list(harvest.columns) == RECORD_COLUMNS
+        assert len(harvest) == 2
+        assert set(harvest.select_dtypes("number").columns) >= {"year", "citations"}
+        assert harvest.nlargest(1, "citations")["year"].iloc[0] == max({2019, 2020, 2021} - {empty})
+    # The same harvest without the empty year has the same types.
+    whole = fetch_plan(SearchPlan("x", years=sorted({2019, 2020, 2021} - {empty}),
+                                  partition="year"))
+    assert out.dtypes.to_dict() == whole.dtypes.to_dict()
+
+
 def test_an_empty_early_year_cannot_hide_a_populated_one(monkeypatch, tmp_path):
     # The same query with only its years shifted: cell 1 was 1990, empty, and
     # is now 2016, where the literature is.

@@ -331,3 +331,20 @@ def test_a_zero_citation_count_is_kept_rather_than_read_as_missing():
     out = to_records([{"eid": "2-s2.0-1", "citedby_count": "0"}])
     assert out.loc[0, "citations"] == 0
     assert not pd.isna(out.loc[0, "citations"])
+
+
+def test_whole_numbers_stay_numbers_beside_a_missing_one():
+    # One record without a cover date or a citation count left the column as
+    # object, which nlargest() refuses and describe() counts as text.
+    frame = to_records([
+        {"eid": "2-s2.0-1", "coverDate": "2020-05-01", "citedby_count": 3, "openaccess": 1},
+        {"eid": "2-s2.0-2", "coverDate": None, "citedby_count": None, "openaccess": None},
+        {"eid": "2-s2.0-3", "coverDate": "2021-05-01", "citedby_count": 9, "openaccess": 0},
+    ], fields="extended")
+    for column in ("year", "citations", "open_access"):
+        assert str(frame[column].dtype) == "Int64", column
+    assert list(frame.nlargest(1, "citations")["scopus_id"]) == ["3"]
+    assert frame["citations"].describe()["mean"] == 6
+    # An empty set is typed as well, and one with nothing missing is untouched.
+    assert str(to_records([])["citations"].dtype) == "Int64"
+    assert str(to_records([{"citedby_count": 3}])["citations"].dtype) == "int64"

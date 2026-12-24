@@ -45,7 +45,7 @@ from .records import (
     RECORD_COLUMNS,
     _check_fields,
     _join_authors,
-    _record_columns,
+    _typed_whole_numbers,
     to_records,
 )
 
@@ -931,9 +931,16 @@ def fetch_plan(
         warnings.warn(_legacy_empty_warning(legacy_empty, cache), stacklevel=2)
 
     if not frames:
-        out = pd.DataFrame(columns=_record_columns(plan.view, fields))
+        out = to_records([], view=plan.view, fields=fields)
     else:
-        out = pd.concat(frames, ignore_index=True)
+        # An empty frame has no values to type its columns by, and pandas 3
+        # counts them all the same when it settles the dtypes of the whole, so
+        # a year without records would leave every year and count as object.
+        # The columns still come from every cell.
+        columns = list(dict.fromkeys(c for frame in frames for c in frame.columns))
+        filled = [frame for frame in frames if len(frame)] or frames[:1]
+        out = pd.concat(filled, ignore_index=True).reindex(columns=columns)
+        out = _typed_whole_numbers(out)
         out["entry_number"] = range(1, len(out) + 1)
         logger.info("Retrieved %d records.", len(out))
 
