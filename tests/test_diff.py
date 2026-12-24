@@ -1,11 +1,13 @@
 """Offline tests for comparing two retrievals, by DOI and record by record."""
 
+import json
 from pathlib import Path
 
 import pandas as pd
 import pytest
 
 import scopusflow as sf
+from scopusflow.corpus import _doi as _corpus_doi
 
 
 def diff_fixture():
@@ -145,3 +147,44 @@ def test_the_record_diff_handles_empty_pulls_and_refuses_anything_but_records():
         sf.diff_records(["10.1/a"], empty)
     with pytest.raises(ValueError, match="new must have a scopus_id or a doi column"):
         sf.diff_records(empty, pd.DataFrame({"title": ["x"]}))
+
+
+def test_a_doi_is_cleaned_as_the_shared_table_gives_it():
+    """The R suite reads a byte-identical copy of this table. A resolver, a label
+    or a no-break space left in the DOI would make one article count as two."""
+    path = Path(__file__).parent / "fixtures" / "doi-forms.json"
+    cases = json.loads(path.read_text(encoding="utf-8"))["cases"]
+    inputs = [case["input"] for case in cases]
+    wanted = [case["doi"] for case in cases]
+    assert sf.extract_dois(inputs, dedupe=False) == [d for d in wanted if d is not None]
+    d = sf.diff_dois(inputs, wanted)
+    assert d.attrs["n_old_without_doi"] == wanted.count(None)
+    assert set(d["status"]) == {"unchanged"}
+    # The merge, the record diff and the corpus keys clean a DOI the same way.
+    records = pd.DataFrame({
+        "scopus_id": ["1", None, None, None],
+        "doi": ["10.1/a", "doi: https://doi.org/10.1/A", "10.1/a\u00a0", "10.1/b"],
+    })
+    assert list(sf.scopus_combine(records, dedupe=True)["doi"]) == ["10.1/a", "10.1/b"]
+    assert list(sf.diff_records(records.iloc[:1], records.iloc[1:3])["status"]) == ["unchanged"]
+    assert [_corpus_doi(d) for d in records["doi"]] == ["10.1/a", "10.1/a", "10.1/a", "10.1/b"]
+
+
+def test_a_frame_without_a_doi_column_is_refused_by_name():
+    # Iterating over a frame gives its column names, which are not DOIs.
+    frame = pd.DataFrame({"DOI": ["10.1/a"], "Title": ["T"]})
+    with pytest.raises(ValueError, match=(
+            r"^records must have a doi column\. Found 'DOI', 'Title'\.$")):
+        sf.extract_dois(frame)
+    with pytest.raises(ValueError, match="^new must have a doi column"):
+        sf.diff_dois(["10.1/a"], frame)
+    with pytest.raises(ValueError, match="^old must have a doi column"):
+        sf.diff_dois(frame, ["10.1/a"])
+
+
+def test_one_doi_may_be_given_as_a_string():
+    assert sf.extract_dois("https://doi.org/10.1/a") == ["10.1/a"]
+    d = sf.diff_dois("10.1/a", ["10.1/a", "10.1/b"])
+    assert d.values.tolist() == [["10.1/b", "added"], ["10.1/a", "unchanged"]]
+    # A Series is an iterable of DOIs, as a list is.
+    assert sf.extract_dois(pd.Series(["10.1/a", None])) == ["10.1/a"]
