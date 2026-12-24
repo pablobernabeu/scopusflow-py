@@ -17,6 +17,7 @@ from scopusflow.app_helpers import (
     app_code_mirror,
     app_comparison_cost,
     app_fetch_notice,
+    app_incomplete_note,
     app_parse_progress,
     app_session_dir,
     app_years_code,
@@ -754,6 +755,47 @@ def test_the_notice_after_a_harvest_says_when_it_may_be_incomplete():
         "Stopped after 2 of 5 cells.", "warning")
 
 
+def _harvest_with_totals(*cells):
+    """Two records with the accounting ``fetch_plan`` attaches, from
+    ``(n_records, reported_total)`` pairs."""
+    records = pd.DataFrame({"title": ["a", "b"]})
+    records.attrs["cell_totals"] = [
+        {"cell": i, "date": None, "n_records": n, "reported_total": total}
+        for i, (n, total) in enumerate(cells, start=1)]
+    return records
+
+
+def test_a_harvest_short_of_its_totals_is_noted_as_the_r_app_notes_it():
+    # The sentences are the ones the R twin's app gives for the same counts.
+    records = _harvest_with_totals((5000, 6000), (12, 12))
+    shortfall = ("1 of 2 cells holds fewer records than the Scopus API reports for "
+                 "it (5,000 of 6,000).")
+    assert app_incomplete_note(records) == (
+        f"The harvest may be incomplete. {shortfall} The figure by year counts the "
+        "records retrieved, not publications per year.")
+    # A harvest resumed from checkpoints raises no warning, and its totals still
+    # tell.
+    assert app_fetch_notice(records) == (
+        f"Retrieved 2 records, but the harvest may be incomplete. {shortfall}", "warning")
+    both = _harvest_with_totals((5000, 6000), (5000, 7000))
+    assert ("2 of 2 cells hold fewer records than the Scopus API reports for them "
+            "(10,000 of 13,000).") in app_incomplete_note(both)
+
+
+def test_a_whole_harvest_and_an_unknown_total_are_not_called_incomplete():
+    import scopusflow as sf
+
+    for records in (_harvest_with_totals((15, 15), (15, 15)),
+                    # pybliometrics gave no total for the first cell.
+                    _harvest_with_totals((15, None), (15, 15)),
+                    _harvest_with_totals()):
+        assert app_incomplete_note(records) is None
+        assert app_fetch_notice(records) == ("Retrieved 2 records.", "positive")
+    # The bundled corpus records no totals at all.
+    assert app_incomplete_note(sf.example_records()) is None
+    assert app_incomplete_note(None) is None
+
+
 def test_the_harvest_streams_its_warnings_into_the_live_terminal(tmp_path):
     """A shortfall warning reaches the app, which only pumps the logger. A
     dependency's deprecation notice does not: the "always" filter the worker
@@ -815,6 +857,48 @@ def test_the_harvest_streams_its_warnings_into_the_live_terminal(tmp_path):
     assert not any("deprecated" in line for line in drained)
     # The warning machinery is left as it was found.
     assert warnings.showwarning is shown_before
+
+
+def _stand_in_search(monkeypatch, total, found=1):
+    """Put a pybliometrics in place whose every search finds ``found`` records
+    and reports ``total``."""
+    scopus = types.ModuleType("pybliometrics.scopus")
+
+    class ScopusSearch:
+        def __init__(self, query, **kwargs):
+            self.results = [{
+                "eid": f"2-s2.0-8500000000{i}", "doi": f"10.1/{i}", "title": "A study",
+                "author_names": "Smith J.", "coverDate": "2019-05-01",
+                "publicationName": "Journal", "citedby_count": "3",
+            } for i in range(found)]
+
+        def get_results_size(self):
+            return total
+
+    scopus.ScopusSearch = ScopusSearch
+    pybliometrics = types.ModuleType("pybliometrics")
+    pybliometrics.scopus = scopus
+    monkeypatch.setitem(sys.modules, "pybliometrics", pybliometrics)
+    monkeypatch.setitem(sys.modules, "pybliometrics.scopus", scopus)
+
+
+def test_a_warning_that_leaves_no_records_missing_does_not_mark_the_harvest(
+        monkeypatch, tmp_path, caplog):
+    # A checkpoint that cannot be read back costs a request and no record, but
+    # any warning of the package's own used to end the harvest in 'may be
+    # incomplete'.
+    import scopusflow as sf
+    import scopusflow.app as app
+
+    _stand_in_search(monkeypatch, total=1)
+    (tmp_path / "cell-001.csv").write_bytes(b"\xff\xfe not a checkpoint")
+    plan = sf.SearchPlan("graphene", years=[2019], partition="year")
+    with caplog.at_level(logging.INFO, logger="scopusflow"):
+        records, warned = app._fetch_worker(plan, str(tmp_path), lambda: False)
+    # The live terminal still shows the warning.
+    assert "could not be read back" in caplog.text
+    assert warned == []
+    assert app_fetch_notice(records, warned) == ("Retrieved 1 records.", "positive")
 
 
 # ---- The page, built in this process --------------------------------------
@@ -1004,6 +1088,57 @@ def test_a_figure_that_cannot_be_drawn_leaves_the_records_and_the_exports(monkey
             "Search record (.md)"} <= {e.text for e in _of_type(drawn, "Button")}
     assert any(e.text.startswith("No trend to plot") for e in _of_type(drawn, "Label"))
     assert not any("did not complete" in m for m in notices)
+
+
+def test_a_short_harvest_leaves_a_note_above_its_records(monkeypatch):
+    # The notice at the end of a harvest soon goes, and the record count and the
+    # figure by year stayed with nothing beside them to say they were partial.
+    pytest.importorskip("nicegui")
+    pytest.importorskip("matplotlib")
+    import asyncio
+
+    from nicegui import core, run, ui
+
+    import scopusflow as sf
+    import scopusflow.app as app
+
+    held = []
+
+    async def harvested(function, *args, **kwargs):
+        records = sf.example_records().head(held[-1])
+        records.attrs["cell_totals"] = [
+            {"cell": 1, "date": None, "n_records": held[-1], "reported_total": 500}]
+        return records, []
+
+    monkeypatch.setattr(run, "io_bound", harvested)
+    monkeypatch.setattr(app, "_init_key", lambda key: None)
+    client, elements = _build_page(monkeypatch)
+    notices = []
+    monkeypatch.setattr(ui, "notify",
+                        lambda message, **kwargs: notices.append((message, kwargs)))
+    next(e for e in _of_type(elements, "Switch")
+         if e.text == "Demo mode (no key needed)").value = False
+    next(e for e in _of_type(elements, "Input")
+         if e._props.get("label") == "Scopus API key").value = "a-key"
+    fetch = next(e for e in _of_type(elements, "Button") if e.text == "Fetch records")
+
+    async def harvest():
+        monkeypatch.setattr(core, "loop", asyncio.get_running_loop())
+        built = set(client.elements)
+        _click(fetch)
+        await asyncio.sleep(1.0)
+        return [e.text for i, e in client.elements.items()
+                if i not in built and type(e).__name__ == "Label"]
+
+    # A cell that returned nothing of what the API reported is short as well.
+    for n in (5, 0):
+        held.append(n)
+        assert any(text.startswith("The harvest may be incomplete. 1 of 1 cell holds")
+                   for text in asyncio.run(harvest()))
+        message, options = notices.pop()
+        assert "but the harvest may be incomplete" in message
+        assert options["type"] == "warning"
+        assert options["close_button"] is True
 
 
 def test_a_size_note_goes_when_the_plan_changes(monkeypatch):

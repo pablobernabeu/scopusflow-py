@@ -30,6 +30,7 @@ from .app_helpers import (
     app_code_mirror,
     app_comparison_cost,
     app_fetch_notice,
+    app_incomplete_note,
     app_parse_progress,
     app_search_query,
     app_session_dir,
@@ -40,6 +41,10 @@ logger = logging.getLogger("scopusflow")
 #: Where the package's own modules live, so that a harvest's warnings can be
 #: told apart from a dependency's.
 _PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+#: The words of :func:`scopusflow.fetch.fetch_plan`'s warning of a cell short of
+#: the total the API reported, the one warning that says records are missing.
+_SHORT_OF_TOTAL = "the harvest may be incomplete"
 
 #: The family's brand colours, as docs/stylesheets/brand.css defines them. The
 #: primary is the deep teal the stylesheet keeps for links and buttons, which
@@ -177,34 +182,36 @@ def _demo_worker(plan, should_stop):
 
 
 def _fetch_worker(plan, cache_dir, should_stop):
-    """Run the harvest and return the records with the warnings it raised.
+    """Run the harvest and return the records with its warnings of short cells.
 
     :func:`scopusflow.fetch.fetch_plan` reports a cell short of the total the
     API reported, and a checkpoint it could not use, through :mod:`warnings`,
     which would otherwise go to the stderr of the process behind the browser
     tab, where nobody using the app would see them. Each is logged on the
-    ``"scopusflow"`` logger as it is raised, so it reaches the live terminal,
-    and returned, so the notice at the end can say the harvest may be
-    incomplete. The filter is ``"always"`` for the duration, since the default
-    shows a warning once per line of code and a second short cell would be lost.
-    Only the package's own warnings are taken: ``"always"`` also lets through
-    the deprecation notices a dependency raises, and one of those would mark a
-    complete harvest as possibly incomplete.
+    ``"scopusflow"`` logger as it is raised, so it reaches the live terminal.
+    Those of a cell short of its total are also returned, so the notice at the
+    end can say the harvest may be incomplete. The others, about a checkpoint
+    that could not be used or written, leave no records missing. The filter is
+    ``"always"`` for the duration, since the default shows a warning once per
+    line of code and a second short cell would be lost. Only the package's own
+    warnings are taken, because ``"always"`` also lets through the deprecation
+    notices a dependency raises.
     """
     import scopusflow as sf
 
-    caught: list[str] = []
+    short: list[str] = []
 
     def show(message, category, filename, lineno, file=None, line=None):
         if os.path.abspath(str(filename)).startswith(_PACKAGE_DIR):
-            caught.append(str(message))
             logger.warning("%s", message)
+            if _SHORT_OF_TOTAL in str(message):
+                short.append(str(message))
 
     with warnings.catch_warnings():
         warnings.simplefilter("always")
         warnings.showwarning = show
         records = sf.fetch_plan(plan, cache_dir, True, "parquet", should_stop)
-    return records, caught
+    return records, short
 
 
 def _search_record(records, replayed: bool) -> str:
@@ -658,6 +665,12 @@ def launch(host: str = "127.0.0.1", port: int = 8080, show: bool = True,
         def _render(records, replayed):
             results.clear()
             with results:
+                # Above the records for as long as they are on screen, since the
+                # notice that says the same soon goes.
+                incomplete = app_incomplete_note(records)
+                if incomplete:
+                    ui.label(incomplete).classes(
+                        "text-sm text-dark bg-amber-2 rounded q-px-sm q-py-xs")
                 if records is None or len(records) == 0:
                     ui.label("No records.")
                     return
@@ -801,11 +814,11 @@ def launch(host: str = "127.0.0.1", port: int = 8080, show: bool = True,
                     ui.notify(f"Retrieved the records, but could not show them: {exc}",
                               type="warning", multi_line=True, close_button=True)
                 # A stopped harvest is announced as a stop, so it is not taken
-                # for the whole search, and one that warned as possibly
-                # incomplete.
+                # for the whole search, and one short of the API's totals as
+                # possibly incomplete.
                 message, kind = app_fetch_notice(records, warned)
-                ui.notify(message, type=kind, multi_line=bool(warned),
-                          close_button=bool(warned))
+                short = app_incomplete_note(records) is not None
+                ui.notify(message, type=kind, multi_line=short, close_button=short)
             except Exception as exc:  # report any failure in the UI, never crash
                 logger.info("Error: %s", exc)
                 progress.set_value(0)
