@@ -106,12 +106,13 @@ def test_plot_comparison_accepts_legend_inside():
     assert ax.get_legend() is not None
 
 
-def _on_the_page(ax):
-    """Whether everything written on a saved figure lies within it."""
+def _on_the_page(ax, dpi=100):
+    """Whether everything written on a figure saved at ``dpi`` lies within it."""
     from io import BytesIO
 
     fig = ax.figure
-    fig.savefig(BytesIO(), dpi=100)
+    fig.set_dpi(dpi)
+    fig.savefig(BytesIO(), dpi=dpi)
     page = fig.canvas.get_width_height()
     texts = [*ax.texts, ax.title, ax._left_title, ax.xaxis.label, ax.yaxis.label]
     # A tick beyond the view has a label too, which is never drawn.
@@ -131,8 +132,11 @@ def test_a_saved_figure_keeps_its_labels_and_notes():
     cmp = _comparison_frame(n_topics=4)
     cmp["abridged_query"] = cmp["abridged_query"].replace(
         {"topic 0": "natural language processing", "topic 1": "medical imaging"})
-    assert _on_the_page(plot_comparison(cmp))
-    assert _on_the_page(plot_comparison(cmp, highlight="natural language processing"))
+    # The letters of small text are a little narrower at some resolutions.
+    for dpi in (72, 100, 300):
+        assert _on_the_page(plot_comparison(cmp), dpi)
+        assert _on_the_page(
+            plot_comparison(cmp, highlight="natural language processing"), dpi)
 
     trend = pd.DataFrame({"year": [2024, 2025, 2026], "n": [30, 40, 12]})
     trend.attrs["retrieved_at"] = "2026-09-29T10:15:00+00:00"
@@ -314,7 +318,7 @@ def test_the_caption_tells_a_missing_count_from_an_empty_reference_set():
                          for name, n in topics.items()], years)
         caption = next(t.get_text() for t in plot_comparison(cmp).texts
                        if t.get_text().startswith("Source"))
-        return caption.split("\n")[2:]
+        return caption.split("\n")[3:]
 
     # The topic's own count is missing, and the reference has 200 records.
     assert omitted([200] * 3, {"alpha": [20, 22, 25], "beta": [40, 45, None]}) == [

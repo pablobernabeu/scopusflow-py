@@ -462,7 +462,7 @@ def plot_comparison(comparison: pd.DataFrame, highlight=None, interval: bool = T
                f"to {int(df['year'].max())}.")
     if has_band:
         caption += ("\nShaded band: illustrative Wilson stability range "
-                    "(not a confidence interval), wider where the reference set is small.")
+                    "(not a confidence interval),\nwider where the reference set is small.")
     for n_left_out, reason in ((n_no_ref, "for want of reference records"),
                                (n_uncounted, "because a count is missing")):
         if n_left_out > 0:
