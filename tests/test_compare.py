@@ -49,6 +49,13 @@ def test_assemble_sorts_reference_first_then_descending_average():
     assert list(comp["abridged_query"]) == ["high", "low"]
 
 
+def test_topics_with_equal_shares_come_in_byte_order():
+    # The R twin sorts by the same rule in every locale.
+    n = {2020: 10}
+    df = _assemble("graphene", "q", n, [(t, "q", n) for t in ("carbon", "étain", "Zinc")], [2020])
+    assert list(df["abridged_query"]) == ["graphene", "Zinc", "carbon", "étain"]
+
+
 def test_compare_topics_validates_input():
     with pytest.raises(ValueError):
         compare_topics("", ["x"], [2020])
