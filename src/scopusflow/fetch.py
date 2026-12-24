@@ -646,7 +646,9 @@ def fetch_plan(
     cell reported a total, since a partial sum would understate the search while
     looking like a real figure. A cell resumed from a checkpoint reports the
     total its manifest recorded, and one resumed from a checkpoint without a
-    manifest reports none.
+    manifest reports none. pybliometrics reads a reply that gives no total as a
+    search that matched nothing, so such a cell holds no records and reports 0,
+    where the R twin keeps its records and reports ``NA``.
 
     Further keyword arguments go to pybliometrics' ``ScopusSearch`` for every
     cell, ``refresh`` among them (see below). ``subscriber`` is the exception:

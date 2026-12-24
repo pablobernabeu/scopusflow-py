@@ -244,8 +244,15 @@ def test_each_reply_of_the_shared_fixture_gives_the_records_both_twins_return(
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         out = sf.fetch_plan(sf.SearchPlan("x"))
-    assert len(out) == len(case["expected"])
-    for i, expected in enumerate(case["expected"]):
+        size = sf.scopus_count("x")
+    # pybliometrics reads a reply without a total as a search that matched
+    # nothing, and keeps no records of it, where the R twin does.
+    untotalled = case["total"] is None
+    records = [] if untotalled else case["expected"]
+    total = 0 if untotalled else case["total"]
+    assert (size, out.attrs["total_results"]) == (total, total)
+    assert len(out) == len(records)
+    for i, expected in enumerate(records):
         for column, value in expected.items():
             if value is None:
                 assert pd.isna(out.loc[i, column]), column

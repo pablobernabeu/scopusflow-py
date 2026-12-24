@@ -35,7 +35,8 @@ def scopus_count(query: str, years: Sequence[int] | None = None,
     """Return how many records the query matches, optionally within a range of years.
 
     It makes one request and downloads no records, so it can size a search
-    before a harvest spends quota on it.
+    before a harvest spends quota on it. A reply that gives no total counts as 0,
+    since pybliometrics reads it so, where the R twin gives ``NA``.
 
     ``years`` are sent as one inclusive range from the earliest year to the
     latest, so ``years=[2015, 2020]`` counts every year from 2015 to 2020.
