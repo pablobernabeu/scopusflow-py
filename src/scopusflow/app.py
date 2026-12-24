@@ -345,6 +345,33 @@ def _close_sessions() -> None:
 atexit.register(_close_sessions)
 
 
+def _configured_token(key: str) -> str | None:
+    """The InstToken the user's own pybliometrics configuration pairs with
+    ``key``, or ``None`` when it holds no such key or no token for it.
+
+    pybliometrics pairs the two comma-separated lists by position, and there may
+    be fewer tokens than keys. Either entry may be missing, and one left empty
+    reads as a list of one empty string.
+    """
+    from configparser import ConfigParser
+    from itertools import zip_longest
+
+    from pybliometrics.utils import startup
+
+    config = ConfigParser()
+    config.optionxform = str  # pybliometrics' entry names are case-sensitive
+    config.read(startup.CONFIG_FILE)
+    keys, tokens = (
+        [entry.strip() for entry in
+         config.get("Authentication", name, raw=True, fallback="").split(",")]
+        for name in ("APIKey", "InstToken")
+    )
+    for configured, token in zip_longest(keys, tokens):
+        if configured == key and token:
+            return token
+    return None
+
+
 def _init_key(key: str) -> None:
     """Give pybliometrics the pasted key, held in memory and never written.
 
@@ -352,7 +379,9 @@ def _init_key(key: str) -> None:
     creates ``~/.config/pybliometrics.cfg`` with the key in it in plain text.
     The user's own configuration is therefore used when it exists. ``init()``
     reads it without writing the key, though it creates any missing cache
-    folders and adds missing ``[Directories]`` entries. Otherwise, pybliometrics
+    folders and adds missing ``[Directories]`` entries. Given ``keys``, it leaves
+    the InstToken of the configuration out, so a key found there is passed with
+    its own token (see :func:`_configured_token`). Otherwise, pybliometrics
     is pointed at a key-less configuration in a temporary folder.
     ``startup.CONFIG_FILE`` is the path ``init()`` itself looks for.
     ``constants.CONFIG_FILE`` is a separate binding, made when pybliometrics
@@ -362,7 +391,8 @@ def _init_key(key: str) -> None:
     from pybliometrics.utils import startup
 
     if os.path.exists(startup.CONFIG_FILE):
-        pybliometrics.init(keys=[key])
+        token = _configured_token(key)
+        pybliometrics.init(keys=[key], inst_tokens=[token] if token else None)
     else:
         pybliometrics.init(config_path=_keyless_config(), keys=[key])
 

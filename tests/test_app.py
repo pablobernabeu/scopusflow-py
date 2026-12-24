@@ -704,6 +704,47 @@ def test_a_pasted_key_leaves_an_existing_configuration_as_it_was(pyb_home, tmp_p
     assert list(pyb_home["temp"].iterdir()) == []
 
 
+def _write_configuration(pyb_home, tmp_path, **authentication):
+    """A pybliometrics configuration of the user's own, under ``tmp_path``."""
+    from configparser import ConfigParser
+
+    config = ConfigParser()
+    config.optionxform = str
+    config["Directories"] = {api: str(tmp_path / "own-cache" / api)
+                             for api in pyb_home["startup"].DEFAULT_PATHS}
+    config["Authentication"] = authentication
+    config["Requests"] = {}
+    pyb_home["config_file"].parent.mkdir(parents=True, exist_ok=True)
+    with open(pyb_home["config_file"], "w", encoding="utf-8") as fh:
+        config.write(fh)
+
+
+@pytest.mark.parametrize("authentication, tokens", [
+    # The script the app writes calls init(), which sends the configured token,
+    # while init(keys=[...]) leaves it out.
+    ({"APIKey": PASTED, "InstToken": "TOKEN-A"}, ["TOKEN-A"]),
+    # The lists pair by position.
+    ({"APIKey": f"OTHER-KEY, {PASTED}", "InstToken": "TOKEN-A, TOKEN-B"}, ["TOKEN-B"]),
+    # There may be fewer tokens than keys, or an empty or a missing entry.
+    ({"APIKey": f"OTHER-KEY, {PASTED}", "InstToken": "TOKEN-A"}, []),
+    ({"APIKey": PASTED, "InstToken": ""}, []),
+    ({"APIKey": PASTED}, []),
+    ({}, []),
+    # Another key's token is not for the key that was pasted.
+    ({"APIKey": "OTHER-KEY", "InstToken": "TOKEN-A"}, []),
+])
+def test_a_configured_key_keeps_its_institutional_token(
+        pyb_home, tmp_path, authentication, tokens):
+    import scopusflow.app as app
+
+    _write_configuration(pyb_home, tmp_path, **authentication)
+    before = pyb_home["config_file"].read_text(encoding="utf-8")
+    app._init_key(PASTED)
+    assert pyb_home["startup"].get_keys() == [PASTED]
+    assert pyb_home["startup"].get_insttokens() == tokens
+    assert pyb_home["config_file"].read_text(encoding="utf-8") == before
+
+
 def test_app_parse_progress_reads_latest_valid_marker():
     lines = ["Cell 1/8: fetching x (2018)", "Cell 2/8: fetching x (2019)"]
     assert app_parse_progress(lines) == {"done": 2, "total": 8}
