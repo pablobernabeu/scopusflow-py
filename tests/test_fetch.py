@@ -817,13 +817,14 @@ def test_a_checkpoint_answers_only_the_filters_it_was_fetched_with(monkeypatch, 
 
     fetch(subj="COMP")
     assert _manifest(tmp_path)["request"] == {"subj": "COMP"}
-    with pytest.warns(UserWarning, match=r"different plan \(subj 'COMP' where this harvest "
+    with pytest.warns(UserWarning, match=r"different plan \(subj 'COMP', where this harvest "
                                          r"has no subj\)"):
         out = fetch()
     assert len(sent) == 2
     assert "request" not in _manifest(tmp_path)
     assert "request_args" not in out.attrs
-    with pytest.warns(UserWarning, match=r"\(no subj where this harvest has subj 'COMP'\)"):
+    with pytest.warns(UserWarning, match=r"\(no subj recorded, where this harvest has "
+                                         r"subj 'COMP'\)"):
         fetch(subj="COMP")
     assert len(sent) == 3
 
@@ -836,7 +837,7 @@ def test_a_checkpoint_answers_only_the_filters_it_was_fetched_with(monkeypatch, 
 
     # A checkpoint without a manifest counts as unfiltered.
     (tmp_path / "cell-001.json").unlink()
-    with pytest.warns(UserWarning, match="no subj where this harvest has subj 'COMP'"):
+    with pytest.warns(UserWarning, match="no subj recorded, where this harvest has subj 'COMP'"):
         fetch(subj="COMP")
     assert len(sent) == 4
 
@@ -856,7 +857,11 @@ def test_a_harvest_records_its_request_arguments_in_a_json_form(monkeypatch, tmp
             out = fetch_plan(SearchPlan("x"), cache_dir=str(tmp_path), **arguments)
         assert out.attrs["request_args"] == kept
         assert json.loads(json.dumps(out.attrs["request_args"])) == kept
+    # JSON has no NaN, so one is kept as the text it would be sent as.
+    out = fetch_plan(SearchPlan("x"), date=float("nan"))
+    assert out.attrs["request_args"] == {"date": "nan"}
     # No credential reaches the disk or the result.
+    out = fetch_plan(SearchPlan("x"), cache_dir=str(tmp_path), **arguments)
     assert "not-a-real" not in json.dumps(out.attrs)
     assert not any(b"not-a-real" in p.read_bytes() for p in tmp_path.iterdir())
 

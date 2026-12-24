@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import numbers
 import os
 import time
@@ -341,10 +342,11 @@ def _json_value(value):
     """``value`` in a form ``json.dumps`` writes and reads back equal."""
     if hasattr(value, "tolist"):  # a NumPy scalar or array, or a pandas Series
         value = value.tolist()
-    if isinstance(value, (str, bool, int, float)):
-        return value
     if isinstance(value, (list, tuple)):
         return [_json_value(v) for v in value]
+    # JSON has no NaN or infinity, so each goes in as text, as it would be sent.
+    if isinstance(value, (str, int)) or (isinstance(value, float) and math.isfinite(value)):
+        return value
     return str(value)
 
 
@@ -450,9 +452,9 @@ def _request_mismatch(manifest: dict | None, asked: dict) -> str | None:
         recorded = {}
     for name in sorted({*recorded, *asked}):
         if recorded.get(name) != asked.get(name):
-            was, wanted = (f"{name} {given[name]!r}" if name in given else f"no {name}"
-                           for given in (recorded, asked))
-            return f"{was} where this harvest has {wanted}"
+            was = f"{name} {recorded[name]!r}" if name in recorded else f"no {name} recorded"
+            wanted = f"{name} {asked[name]!r}" if name in asked else f"no {name}"
+            return f"{was}, where this harvest has {wanted}"
     return None
 
 
