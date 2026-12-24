@@ -48,6 +48,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   share one and BibTeX dropped the second.
 - `scopus_combine()` de-duplicates records that have a DOI column or an
   identifier column alone, where it stopped with a `KeyError`.
+- The app says that a harvest may be incomplete only when a cell holds fewer
+  records than the API reports for it, where any warning of the package's own
+  led to it. A note above the records says so while they are on screen.
+- With NiceGUI 3 or later, a tab that loses its connection for a moment keeps
+  its harvest and its checkpoints, where the harvest stopped and the
+  checkpoints were deleted.
+- The app sends the InstToken that your pybliometrics configuration pairs with
+  the pasted key, where it searched without it.
+- In the app, the note that a demo comparison's counts are illustrative follows
+  the mode the comparison ran in, where switching Demo mode on the way removed
+  it or put it under real counts. Check plan drops its answer when the plan has
+  changed in the meantime, where it showed the count of the earlier plan.
+- The script the app writes saves the comparison to `scopus-comparison.csv` and
+  plots it only when there is a share to draw, where it saved nothing and ended
+  in an error for a search that matched nothing.
 
 ### Changed
 
