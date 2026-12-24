@@ -227,10 +227,9 @@ def read_records(path) -> pd.DataFrame:
     and, for CSV, that commas separate its fields. Any other column, such as a
     screening decision you added, is kept. Parquet keeps its type. From a CSV,
     it takes the type pandas infers, so a code such as ``007`` becomes the
-    number 7. An empty CSV field
-    reads as missing, and so does the text ``NA``, which the R package writes
-    for a missing value. A field that holds the word ``NA`` itself therefore
-    reads as missing too.
+    number 7. An empty CSV field reads as missing, and so does the text ``NA``,
+    which the R package writes for a missing value. A field that holds the word
+    ``NA`` itself therefore reads as missing too.
 
     A parquet file comes back with the provenance it was saved with in
     ``attrs``, so its search record reads as the original's did. A parquet
