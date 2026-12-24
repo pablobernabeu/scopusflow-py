@@ -89,7 +89,7 @@ def plot_trend(trend: pd.DataFrame, ax=None):
     A year whose count is missing leaves a gap in the line and in the area, and
     the note names it, as in 'No count for 2017.'
     """
-    from .trend import _incomplete_note, _missing_note
+    from .trend import _filtered_note, _incomplete_note, _missing_note
 
     # An empty frame would otherwise fail inside numpy, or draw an empty axes.
     if len(trend) == 0:
@@ -108,7 +108,7 @@ def plot_trend(trend: pd.DataFrame, ax=None):
     _whole_ticks(ax.yaxis)
     ax.set_xlabel("Year")
     ax.set_ylabel("Records")
-    notes = [_missing_note(years, counts),
+    notes = [_missing_note(years, counts), _filtered_note(trend),
              _incomplete_note(years, trend.attrs.get("retrieved_at"))]
     note = "\n".join(line for line in notes if line is not None)
     if note:

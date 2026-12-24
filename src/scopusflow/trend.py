@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 
 import pandas as pd
 
-from ._provenance import as_datetime, iso_utc
+from ._provenance import as_datetime, iso_utc, records_retrieved
 from ._pyb import UNDATED, require_init, result_size_and_time
 from .plan import _check_years
 from .query import _and_clause, _check_query, wrap_field
@@ -49,7 +49,9 @@ def year_counts(records: pd.DataFrame, fill: bool = True) -> pd.DataFrame:
 
     The records' ``attrs["retrieved_at"]`` is carried to the result, so
     [`plot_trend`][scopusflow.plots.plot_trend] can say when the last year
-    plotted was still being indexed.
+    plotted was still being indexed. ``attrs["filtered"]`` is ``True`` when
+    records have been taken out of the set since it was retrieved, and the plot
+    then says that a year can show fewer than its search found.
     """
     years = pd.to_numeric(records["year"], errors="coerce").dropna()
     counts = {int(y): int(n) for y, n in years.astype(int).value_counts().items()}
@@ -61,7 +63,28 @@ def year_counts(records: pd.DataFrame, fill: bool = True) -> pd.DataFrame:
     stamp = records.attrs.get("retrieved_at")
     if stamp is not None:
         out.attrs["retrieved_at"] = stamp
+    if _filtered(records):
+        out.attrs["filtered"] = True
     return out
+
+
+def _filtered(records: pd.DataFrame) -> bool:
+    """Whether records have been taken out of a set since it was retrieved or
+    merged, by hand or in a screening."""
+    merge = records.attrs.get("combined")
+    if not merge:
+        return len(records) < records_retrieved(records)
+    return bool(merge.get("filtered")) or len(records) < int(merge.get("n_out") or 0)
+
+
+def _filtered_note(trend: pd.DataFrame) -> str | None:
+    """The note the counts of a filtered set carry, or ``None`` for any other. A
+    year the set was cut to leave out is drawn as zero, as is one whose records
+    were all screened out. The R twin words the note identically."""
+    if not trend.attrs.get("filtered"):
+        return None
+    return ("Records have been taken out of this set,\n"
+            "so a year can show fewer than its search found.")
 
 
 def _incomplete_note(years: Iterable, retrieved_at) -> str | None:

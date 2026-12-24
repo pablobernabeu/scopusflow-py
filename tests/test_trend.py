@@ -290,3 +290,23 @@ def test_scopus_trend_brackets_a_query_whose_operators_would_swallow_the_year():
                 sys.modules.pop(k, None)
             else:
                 sys.modules[k] = mod
+
+
+def test_a_filtered_set_says_so_beside_its_yearly_counts():
+    pytest.importorskip("matplotlib").use("Agg")
+    note = ("Records have been taken out of this set,\n"
+            "so a year can show fewer than its search found.")
+    recs = sf.example_records()
+    recs.attrs = {"cell_totals": pd.DataFrame({"cell": [1], "n_records": [len(recs)]})}
+
+    def notes(records):
+        return "\n".join(t.get_text() for t in sf.plot_trend(year_counts(records)).texts)
+
+    assert "filtered" not in year_counts(recs).attrs
+    assert note not in notes(recs)
+    assert note in notes(recs[recs["year"] != 2020])
+    # Duplicates that a merge removed are no loss, and records cut later are one.
+    merged = sf.scopus_combine(recs, recs, dedupe=True)
+    assert note not in notes(merged)
+    assert note in notes(merged.iloc[1:])
+    assert note in notes(sf.scopus_combine(recs.iloc[1:], recs, dedupe=True))

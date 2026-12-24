@@ -109,6 +109,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `plot_scopus_intersections()` places its legend in the lower right corner,
   where it covered the line of the top row, and breaks its title beside long
   row names, which matplotlib 3.5 cut off.
+- `year_counts()` records whether records have been taken out of the set, and
+  `plot_trend()` then says so below the axis, since a year that was filtered
+  out is drawn as zero.
 
 ### Changed
 
