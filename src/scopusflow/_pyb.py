@@ -1,9 +1,10 @@
 """What scopusflow checks of pybliometrics before and after a request.
 
 :func:`require_init` stops a search that pybliometrics would refuse because
-``pybliometrics.init()`` has not been called in the session. The rest of the
-module tells whether a search got its answer from the API or from
-pybliometrics' cache.
+``pybliometrics.init()`` has not been called in the session, and
+:func:`read_results` reads a reply that pybliometrics' own parser gives up on.
+The rest of the module tells whether a search got its answer from the API or
+from pybliometrics' cache.
 
 pybliometrics keeps an on-disk response cache of its own, apart from the
 checkpoints scopusflow writes. It files every search under
@@ -15,9 +16,11 @@ caller sends ``refresh``. When a caller does opt in to the cache, the helpers
 here tell a cached answer from a fresh one, so that it can be dated by its file
 and flagged.
 
-Only public methods of the search object are read. Its private ``_mdate`` and
-``_header`` would say the same more directly, but they are pybliometrics'
-internals and may change in any release.
+To tell the two apart, only public methods of the search object are read. Its
+private ``_mdate`` and ``_header`` would say the same more directly, but they are
+pybliometrics' internals and may change in any release. :func:`read_results`
+reads one private attribute, the parsed reply, only after the public ``results``
+has failed.
 """
 
 from __future__ import annotations
@@ -60,6 +63,85 @@ def require_init() -> None:
         f"reads your configuration at {startup.CONFIG_FILE}, or creates it and "
         "asks for your key if there is none."
     )
+
+
+#: What pybliometrics' ``results`` raises on an entry it cannot read.
+UNREADABLE = (LookupError, TypeError, AttributeError, ValueError)
+
+#: The entry fields pybliometrics reads as whole numbers, with the field of its
+#: ``Document`` each becomes.
+_WHOLE_NUMBERS = {"citedby-count": "citedby_count", "openaccess": "openaccess"}
+
+#: The entry fields pybliometrics reads through a method of the type given,
+#: which a null, or a value of another type, does not have.
+_TYPED_FIELDS = {"fund-no": str, "author-count": dict}
+
+
+def _is_record(entry) -> bool:
+    """Whether an entry of a search reply is a record.
+
+    Where a page has none, the API sends one entry holding the error 'Result set
+    was empty' and no identifier. The R twin tells the two apart the same way.
+    """
+    if not isinstance(entry, dict):
+        return False
+    return entry.get("error") is None or any(
+        entry.get(key) is not None for key in ("eid", "dc:identifier", "prism:doi")
+    )
+
+
+def _readable(entry: dict) -> tuple[dict, dict]:
+    """``entry`` in a form pybliometrics can read, and the ``Document`` fields
+    to set back to missing once it has.
+
+    A missing citation count or open-access code is given a number only for the
+    length of the parse.
+    """
+    entry = dict(entry)
+    missing = {}
+    for key, field in _WHOLE_NUMBERS.items():
+        try:
+            int(entry[key])
+        except (KeyError, TypeError, ValueError):
+            entry[key] = 0
+            missing[field] = None
+    for key, kind in _TYPED_FIELDS.items():
+        if not isinstance(entry.get(key), kind):
+            entry.pop(key, None)
+    if isinstance(entry.get("author"), dict):  # a lone author sent bare
+        entry["author"] = [entry["author"]]
+    return entry, missing
+
+
+def read_results(search):
+    """``search.results``, read again with its entries mended when
+    pybliometrics cannot read them as they came.
+
+    pybliometrics parses a harvest's entries together, so one entry it cannot
+    read costs every record. The entry the API sends in place of an empty page
+    is one, as is a record whose citation count is missing or null. When the
+    first read fails, the former are dropped, so that the harvest comes back
+    short and says so, and the latter keep their record with the count missing.
+    A lone entry sent as a bare object, the form Elsevier's JSON gives a
+    one-item array, is put back in a list. An error that remains is raised.
+    """
+    try:
+        return search.results
+    except UNREADABLE:
+        reply = getattr(search, "_json", None)
+        if not isinstance(reply, (list, dict)):
+            raise
+    entries = [reply] if isinstance(reply, dict) else reply
+    mended = [_readable(entry) for entry in entries if _is_record(entry)]
+    search._json = [entry for entry, _ in mended]
+    try:
+        documents = search.results or []
+    finally:
+        search._json = reply
+    return [
+        document._replace(**missing) if missing else document
+        for document, (_, missing) in zip(documents, mended, strict=True)
+    ]
 
 
 #: How ``get_cache_file_mdate()`` renders a cache file's modification time:

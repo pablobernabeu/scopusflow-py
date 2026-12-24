@@ -29,7 +29,15 @@ from pathlib import Path
 import pandas as pd
 
 from ._provenance import as_datetime, iso_utc
-from ._pyb import UNDATED, cache_hit_time, cached_cell_warning, may_use_cache, require_init
+from ._pyb import (
+    UNDATED,
+    UNREADABLE,
+    cache_hit_time,
+    cached_cell_warning,
+    may_use_cache,
+    read_results,
+    require_init,
+)
 from .plan import SearchPlan
 from .query import _and_clause
 from .records import (
@@ -347,6 +355,16 @@ def _offset_refusal(cell, error: Exception) -> str:
         f"stops at 5000 records per search. pybliometrics reported: {error} "
         "Partition the search so that each cell matches at most 5000 records, or "
         "pass cursor=True if the key is entitled to cursor paging."
+    )
+
+
+def _unreadable_reply(cell, query: str, error: Exception) -> str:
+    """The message for a cell whose reply pybliometrics could not read. Its own
+    error names neither the cell nor the query."""
+    limit = cell.date if cell.date else "no year limit"
+    return (
+        f"The reply to cell {cell.cell} ({limit}), {query!r}, could not be read. "
+        f"pybliometrics reported {type(error).__name__}: {error}"
     )
 
 
@@ -829,7 +847,11 @@ def fetch_plan(
             search = ScopusSearch(query, view=cell.view, subscriber=cursor, **kwargs)
         except refusals as error:
             raise type(error)(_offset_refusal(cell, error)) from error
-        frame = to_records(search.results, query=query, view=cell.view, fields=fields)
+        try:
+            results = read_results(search)
+        except UNREADABLE as error:
+            raise type(error)(_unreadable_reply(cell, query, error)) from error
+        frame = to_records(results, query=query, view=cell.view, fields=fields)
 
         cached_at = cache_hit_time(search, t0) if check_cache else None
         if cached_at is None:
