@@ -124,6 +124,12 @@ def write_records(records: pd.DataFrame, path) -> pd.DataFrame:
     pandas.DataFrame
         ``records``, unchanged.
 
+    Raises
+    ------
+    ValueError
+        When ``records`` has none of the columns of a record set, which
+        [`read_records`][scopusflow.io.read_records] would refuse.
+
     Examples
     --------
     >>> import tempfile, pathlib
@@ -135,6 +141,7 @@ def write_records(records: pd.DataFrame, path) -> pd.DataFrame:
     """
     if not isinstance(records, pd.DataFrame):
         raise ValueError("records must be a record frame.")
+    _check_record_columns(records.columns, "records")
     fmt = _format(path)
     if fmt == "csv":
         records.to_csv(path, index=False, lineterminator="\n")

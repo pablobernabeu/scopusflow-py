@@ -363,6 +363,14 @@ def test_a_parquet_file_without_any_record_column_is_refused_too(tmp_path):
         sf.read_records(path)
 
 
+def test_a_frame_without_any_record_column_is_not_written(tmp_path):
+    # read_records() would refuse the file.
+    path = tmp_path / "foreign.csv"
+    with pytest.raises(ValueError, match=r"^records must have record columns .* Found 'DOI'\.$"):
+        sf.write_records(pd.DataFrame({"DOI": ["10.5555/a"]}), path)
+    assert not path.exists()
+
+
 def test_a_csv_with_some_of_the_record_columns_still_reads(tmp_path):
     path = tmp_path / "some.csv"
     path.write_bytes("\ufeffdoi,Journal\n10.1/a,J\n".encode())
