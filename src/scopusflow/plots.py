@@ -3,7 +3,10 @@
 matplotlib is an optional dependency, imported lazily inside each function so the
 rest of the package stays usable without it. Each plot accepts a ready-made
 summary frame (from :mod:`scopusflow.trend` or :func:`scopusflow.records.top`)
-and returns the matplotlib ``Axes`` for further customisation.
+and returns the matplotlib ``Axes`` for further customisation. A figure made here
+uses matplotlib's constrained layout, which leaves room for the labels and notes
+drawn beside the axes, so a plain ``savefig()`` keeps them whole. An ``Axes``
+passed in keeps the layout of its own figure.
 """
 
 from __future__ import annotations
@@ -20,6 +23,14 @@ _TOP_COLOUR = "#35B779"
 _CONCEPT_COLOUR = "#31688E"
 _INTERSECTION_COLOUR = "#35B779"
 _HIGHLIGHT_COLOUR = "#BB5566"
+
+
+def _new_axes():
+    """The axes of a new figure, whose layout leaves room for what is drawn
+    beside them."""
+    import matplotlib.pyplot as plt
+
+    return plt.subplots(layout="constrained")[1]
 
 
 def _clean_axes(ax) -> None:
@@ -47,8 +58,6 @@ def plot_trend(trend: pd.DataFrame, ax=None):
     time alone, never from the clock of the session drawing the figure, so a
     trend that records none is drawn without it.
     """
-    import matplotlib.pyplot as plt
-
     from .trend import _incomplete_note
 
     # An empty frame would otherwise fail inside numpy, or draw an empty axes.
@@ -56,7 +65,7 @@ def plot_trend(trend: pd.DataFrame, ax=None):
         raise ValueError("The trend has no years to plot.")
 
     if ax is None:
-        _, ax = plt.subplots()
+        ax = _new_axes()
 
     years = trend["year"]
     counts = trend["n"]
@@ -89,15 +98,13 @@ def plot_top(top: pd.DataFrame, ax=None):
     figure is made when it is ``None``. Returns the matplotlib ``Axes``. An
     empty tally raises ``ValueError``.
     """
-    import matplotlib.pyplot as plt
-
     # An all-missing publication column tallies to no rows at all, which would
     # otherwise surface as an opaque max() error on the label widths below.
     if len(top) == 0:
         raise ValueError("The tally has no rows to plot.")
 
     if ax is None:
-        _, ax = plt.subplots()
+        ax = _new_axes()
 
     # Reverse so the largest count sits at the top of the chart.
     ordered = top.iloc[::-1]
@@ -264,7 +271,7 @@ def plot_comparison(comparison: pd.DataFrame, highlight=None, interval: bool = T
         return f"{topic} (n = {int(totals[topic]):,})" if has_counts else topic
 
     if ax is None:
-        _, ax = plt.subplots()
+        ax = _new_axes()
     cmap = plt.get_cmap("viridis")
     spread = max(len(topics) - 1, 1)
     has_band = interval and {"n", "reference_n"}.issubset(df.columns)
@@ -412,7 +419,6 @@ def plot_scopus_intersections(x, highlight=None, highlight_label=None, ax=None):
     """
     import warnings
 
-    import matplotlib.pyplot as plt
     from matplotlib.lines import Line2D
     from matplotlib.ticker import FuncFormatter, NullFormatter
 
@@ -487,7 +493,7 @@ def plot_scopus_intersections(x, highlight=None, highlight_label=None, ax=None):
     gap_mult = 10 ** (0.024 * math.log10(hi / lo))
 
     if ax is None:
-        _, ax = plt.subplots()
+        ax = _new_axes()
 
     for y, (_, row) in enumerate(df.iterrows()):
         colour = colours[row["grp"]]
@@ -505,7 +511,8 @@ def plot_scopus_intersections(x, highlight=None, highlight_label=None, ax=None):
     )
     ax.xaxis.set_minor_formatter(NullFormatter())
     ax.set_xlabel("Records (log scale)")
-    ax.set_title("Records matching each concept and intersection")
+    # Wrapped where long row names leave the axes narrower than the title.
+    ax.set_title("Records matching each concept and intersection", wrap=True)
     _clean_axes(ax)
 
     present = [g for g in ("concept", "intersection", "highlight")

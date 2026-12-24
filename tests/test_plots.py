@@ -104,3 +104,53 @@ def test_plot_comparison_accepts_legend_inside():
     ax = plot_comparison(cmp, legend_inside=True)
     assert isinstance(ax, matplotlib.axes.Axes)
     assert ax.get_legend() is not None
+
+
+def _on_the_page(ax):
+    """Whether everything written on a saved figure lies within it."""
+    from io import BytesIO
+
+    fig = ax.figure
+    fig.savefig(BytesIO(), dpi=100)
+    page = fig.canvas.get_width_height()
+    texts = [*ax.texts, ax.title, ax._left_title, ax.xaxis.label, ax.yaxis.label]
+    # A tick beyond the view has a label too, which is never drawn.
+    for axis in (ax.xaxis, ax.yaxis):
+        low, high = sorted(axis.get_view_interval())
+        texts += [label for at, label in
+                  zip(axis.get_ticklocs(), axis.get_ticklabels(), strict=True)
+                  if low <= at <= high]
+    boxes = [t.get_window_extent() for t in texts if t.get_text()]
+    return all(b.x0 >= -1 and b.y0 >= -1 and b.x1 <= page[0] + 1 and b.y1 <= page[1] + 1
+               for b in boxes)
+
+
+def test_a_saved_figure_keeps_its_labels_and_notes():
+    from scopusflow.plots import plot_scopus_intersections
+
+    cmp = _comparison_frame(n_topics=4)
+    cmp["abridged_query"] = cmp["abridged_query"].replace(
+        {"topic 0": "natural language processing", "topic 1": "medical imaging"})
+    assert _on_the_page(plot_comparison(cmp))
+    assert _on_the_page(plot_comparison(cmp, highlight="natural language processing"))
+
+    trend = pd.DataFrame({"year": [2024, 2025, 2026], "n": [30, 40, 12]})
+    trend.attrs["retrieved_at"] = "2026-09-29T10:15:00+00:00"
+    assert _on_the_page(plot_trend(trend))
+
+    names = ["International Journal of Hydrogen Energy", "Carbon"]
+    assert _on_the_page(plot_top(pd.DataFrame({"value": names, "n": [9, 5]})))
+    sets = pd.DataFrame({
+        "label": ["semantic priming", "semantic priming × mental simulation"],
+        "n": [6600, 18], "type": ["concept", "intersection"]})
+    assert _on_the_page(plot_scopus_intersections(sets))
+
+
+def test_axes_passed_in_keep_the_layout_of_their_figure():
+    import matplotlib.pyplot as plt
+
+    fig, ax = plt.subplots()
+    before = ax.get_position().bounds
+    plot_trend(pd.DataFrame({"year": [2018, 2019], "n": [3, 5]}), ax=ax)
+    fig.canvas.draw()
+    assert ax.get_position().bounds == before
