@@ -90,6 +90,19 @@ def _incomplete_note(years: Iterable, retrieved_at) -> str | None:
     return f"{late[0]} and later years were incomplete when retrieved on {day}."
 
 
+def _missing_note(years: Iterable, counts: Iterable) -> str | None:
+    """The note a trend figure carries when a year has no count, which leaves a
+    gap in the line, or ``None`` when every year has one. A long list of years
+    would run off the page, so beyond ten the note gives their number. The R twin
+    words the note identically."""
+    gone = sorted({int(y) for y, n in zip(years, counts, strict=True) if pd.isna(n)})
+    if not gone:
+        return None
+    if len(gone) > 10:
+        return f"No count for {len(gone)} of the years."
+    return f"No count for {', '.join(map(str, gone))}."
+
+
 def scopus_trend(
     query: str,
     years: Sequence[int],

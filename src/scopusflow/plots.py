@@ -80,8 +80,11 @@ def plot_trend(trend: pd.DataFrame, ax=None):
     publications after the year has begun. The note is read from the recorded
     time alone, never from the clock of the session drawing the figure, so a
     trend that records none is drawn without it.
+
+    A year whose count is missing leaves a gap in the line and in the area, and
+    the note names it, as in 'No count for 2017.'
     """
-    from .trend import _incomplete_note
+    from .trend import _incomplete_note, _missing_note
 
     # An empty frame would otherwise fail inside numpy, or draw an empty axes.
     if len(trend) == 0:
@@ -100,8 +103,10 @@ def plot_trend(trend: pd.DataFrame, ax=None):
     _whole_ticks(ax.yaxis)
     ax.set_xlabel("Year")
     ax.set_ylabel("Records")
-    note = _incomplete_note(years, trend.attrs.get("retrieved_at"))
-    if note is not None:
+    notes = [_missing_note(years, counts),
+             _incomplete_note(years, trend.attrs.get("retrieved_at"))]
+    note = "\n".join(line for line in notes if line is not None)
+    if note:
         # Left-aligned with the axes and placed beneath the axis label, whose
         # drawn extent sets the height, so the note covers neither the label
         # nor the tick labels at any figure size.
@@ -312,9 +317,15 @@ def plot_comparison(comparison: pd.DataFrame, highlight=None, interval: bool = T
         raise ValueError("comparison must be a topic-comparison frame.")
 
     comp_all = comparison[comparison["query_type"] == "comparison"]
-    # A year whose reference has no records carries no defined share; it is
+    # A year whose reference has no records has no share to draw, whatever the
+    # topic's own count. Any other share is missing for want of a count. Both are
     # dropped and noted in the caption, mirroring the R plot.
-    n_missing = int(comp_all["comparison_percentage"].isna().sum())
+    no_share = comp_all[comp_all["comparison_percentage"].isna()]
+    n_no_ref = len(no_share)
+    if {"n", "reference_n"}.issubset(no_share.columns):
+        counted = no_share[["n", "reference_n"]].apply(pd.to_numeric).astype(float)
+        n_no_ref -= int((counted.isna().any(axis=1) & (counted["reference_n"] != 0)).sum())
+    n_uncounted = len(no_share) - n_no_ref
     df = comp_all[comp_all["comparison_percentage"].notna()].copy()
     if df.empty:
         raise ValueError("comparison has no comparison topics with a finite share to plot.")
@@ -449,10 +460,11 @@ def plot_comparison(comparison: pd.DataFrame, highlight=None, interval: bool = T
     if has_band:
         caption += ("\nShaded band: illustrative Wilson stability range "
                     "(not a confidence interval), wider where the reference set is small.")
-    if n_missing > 0:
-        plural = "" if n_missing == 1 else "s"
-        caption += (f"\n{n_missing} year-topic value{plural} omitted for want "
-                    "of reference records.")
+    for n_left_out, reason in ((n_no_ref, "for want of reference records"),
+                               (n_uncounted, "because a count is missing")):
+        if n_left_out > 0:
+            plural = "" if n_left_out == 1 else "s"
+            caption += f"\n{n_left_out} year-topic value{plural} omitted {reason}."
     ax.annotate(caption, xy=(0, 0), xycoords="axes fraction", xytext=(0, -24),
                 textcoords="offset points", ha="left", va="top",
                 fontsize=7.5, color="#737373")

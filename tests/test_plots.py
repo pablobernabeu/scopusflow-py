@@ -283,3 +283,45 @@ def test_a_legend_of_many_topics_fits_the_axes():
         assert all("\n" in t.get_text() for t in wrapped.get_texts())
     # Eight names that take three lines each cannot stand one above the other.
     assert len(legend_of([f"{name} and of steam" for name in longer[:8]]).get_texts()) == 8
+
+
+def test_a_year_without_a_count_is_a_gap_that_the_note_names():
+    trend = pd.DataFrame({"year": range(2015, 2021), "n": [10, 12, None, 30, 20, 15]})
+    ax = plot_trend(trend)
+    assert [t.get_text() for t in ax.texts] == ["No count for 2017."]
+    # One area on each side of the gap.
+    assert len(ax.collections[0].get_paths()) == 2
+    trend.attrs["retrieved_at"] = "2020-09-29T10:15:00+00:00"
+    assert [t.get_text() for t in plot_trend(trend).texts] == [
+        "No count for 2017.\n2020 was incomplete when retrieved on 2020-09-29."]
+
+
+def test_missing_note_lists_the_years_or_counts_them():
+    from scopusflow.trend import _missing_note
+
+    assert _missing_note([2015, 2016], [0, 3]) is None
+    assert _missing_note([2015, 2016, 2017], [None, 3, float("nan")]) == "No count for 2015, 2017."
+    assert _missing_note(range(2001, 2013), [pd.NA] * 12) == "No count for 12 of the years."
+
+
+def test_the_caption_tells_a_missing_count_from_an_empty_reference_set():
+    from scopusflow.compare import _assemble
+
+    def omitted(ref, topics):
+        years = list(range(2016, 2016 + len(ref)))
+        cmp = _assemble("ref", "q", dict(zip(years, ref, strict=True)),
+                        [(name, "q", dict(zip(years, n, strict=True)))
+                         for name, n in topics.items()], years)
+        caption = next(t.get_text() for t in plot_comparison(cmp).texts
+                       if t.get_text().startswith("Source"))
+        return caption.split("\n")[2:]
+
+    # The topic's own count is missing, and the reference has 200 records.
+    assert omitted([200] * 3, {"alpha": [20, 22, 25], "beta": [40, 45, None]}) == [
+        "1 year-topic value omitted because a count is missing."]
+    # The reference has no records in 2017 and no count in 2020.
+    assert omitted([200, 0, 200, 200, None],
+                   {"alpha": [20, 0, 25, 30, 31], "beta": [40, None, 50, None, 50]}) == [
+        "2 year-topic values omitted for want of reference records.",
+        "3 year-topic values omitted because a count is missing."]
+    assert omitted([5, 5], {"a": [1, 2]}) == []
