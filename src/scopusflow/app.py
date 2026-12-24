@@ -431,9 +431,10 @@ def launch(host: str = "127.0.0.1", port: int = 8080, show: bool = True,
         # and the one "scopusflow" logger, whose lines would otherwise reach
         # both log pumps at once. "closed" is set when the session ends, after
         # which the page's elements are gone and a job still running has
-        # nothing to report to.
+        # nothing to report to. "changes" counts the changes to the plan, so a
+        # plan check can tell whether its answer still fits the screen.
         job = {"busy": None, "stop": False, "records": None, "timer": None,
-               "closed": False}
+               "closed": False, "changes": 0}
         # Harvest checkpoints live under the temp directory (not the working
         # directory) so search terms do not linger on disk. The base is shared
         # by every open tab, so each page scope keys its checkpoints under its
@@ -644,6 +645,7 @@ def launch(host: str = "127.0.0.1", port: int = 8080, show: bool = True,
             # to the plan drops it, as the R twin's app drops its note. Left
             # standing, it would price a search nobody had asked about.
             update_code()
+            job["changes"] += 1
             size_label.text = ""
 
         # demo is here too: the script says whether what the user saw was
@@ -687,13 +689,16 @@ def launch(host: str = "127.0.0.1", port: int = 8080, show: bool = True,
                 return
             size_label.text = "Checking size…"
             job["busy"] = "count"
+            checked = job["changes"]
             try:
                 _init_key((key_in.value or "").strip())
                 n = await run.io_bound(
                     sf.scopus_count, _query(), yrs,
                     field_in.value or None, view_in.value
                 )
-                if job["closed"]:
+                # The answer goes with the plan it was asked for, which
+                # on_plan_change() has already taken off the screen.
+                if job["closed"] or job["changes"] != checked:
                     return
                 size_label.text = (
                     f"This query matches {n:,} records across {cells} {unit}{span}."

@@ -1450,6 +1450,48 @@ def test_a_size_note_goes_when_the_plan_changes(monkeypatch):
     assert size.text == ""
 
 
+def test_a_count_for_a_plan_that_has_changed_is_not_shown(monkeypatch):
+    # A live count takes a second or two, and its answer was written beside
+    # whatever plan was on screen by then.
+    pytest.importorskip("nicegui")
+    from nicegui import core, run
+
+    import scopusflow.app as app
+
+    monkeypatch.setattr(app, "_init_key", lambda key: None)
+    _, elements = _build_page(monkeypatch)
+    switches = {e.text: e for e in _of_type(elements, "Switch")}
+    inputs = {e._props.get("label"): e for e in _of_type(elements, "Input")}
+    check = next(e for e in _of_type(elements, "Button") if e.text == "Check plan")
+    size = next(e for e in _of_type(elements, "Label") if "text-grey-8" in e.classes)
+    demo = switches["Demo mode (no key needed)"]
+    demo.value = False
+    inputs["Scopus API key"].value = "a-key"
+    changes = [
+        lambda: None,
+        lambda: setattr(inputs["Search terms"], "value", "perovskite"),
+        lambda: setattr(demo, "value", True),
+    ]
+    shown = []
+
+    async def check_plan(change):
+        monkeypatch.setattr(core, "loop", asyncio.get_running_loop())
+
+        async def counted(function, *args, **kwargs):
+            change()
+            return 54
+
+        monkeypatch.setattr(run, "io_bound", counted)
+        _click(check)
+        await asyncio.sleep(0.2)
+        shown.append(size.text)
+
+    for change in changes:
+        asyncio.run(check_plan(change))
+    assert shown[0].startswith("This query matches 54 records")
+    assert shown[1:] == ["", ""]
+
+
 def test_the_year_range_goes_with_the_partition_toggle(monkeypatch):
     # With partitioning off the range reaches neither the plan nor the
     # comparison, so a slider left on screen stated a span nothing used. The R
