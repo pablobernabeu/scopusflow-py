@@ -268,6 +268,35 @@ def test_the_scripts_the_app_writes_keep_each_plans_checkpoints_apart(monkeypatc
     assert len(sent) == 4
 
 
+@pytest.mark.parametrize("matches", [0, 1])
+def test_the_script_runs_to_its_end_and_saves_its_comparison(
+        monkeypatch, tmp_path, matches):
+    # plot_comparison() refuses a comparison with no share to draw, so the script
+    # of a search that matched nothing ended in an error, with the counts it had
+    # paid for unsaved.
+    import scopusflow as sf
+
+    _stand_in_search(monkeypatch, total=matches, found=matches)
+    monkeypatch.setattr(sys.modules["pybliometrics"], "init", lambda: None, raising=False)
+    monkeypatch.chdir(tmp_path)
+    plotted = []
+    draw = sf.plot_comparison
+
+    def plot_comparison(cmp, **kwargs):
+        if not matches:
+            draw(cmp, **kwargs)
+        plotted.append(cmp)
+
+    monkeypatch.setattr(sf, "plot_comparison", plot_comparison)
+    code = app_code_mirror(query="graphene", years=range(2020, 2022),
+                           compare_terms=["machine learning"])
+    exec(compile(code, "<script>", "exec"), {})
+    assert {p.name for p in tmp_path.iterdir() if p.is_file()} == {
+        "scopus-records.csv", "scopus-records.bib", "scopus-search-record.md",
+        "scopus-comparison.csv"}
+    assert len(plotted) == matches
+
+
 def _download_names():
     """Every file name the app hands to ``ui.download.content``, read from its
     source, since the buttons only exist inside a running NiceGUI page."""

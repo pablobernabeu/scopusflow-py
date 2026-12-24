@@ -118,7 +118,9 @@ def app_code_mirror(query, years=None, field=None, view="STANDARD",
     the key from the user's pybliometrics configuration. When
     ``compare_terms`` are supplied, a topic-comparison block is appended over
     ``compare_years``, or over the plan's own years when that is not given,
-    with the chosen ``highlight``, ``interval`` and ``counts_in_legend``. The
+    with the chosen ``highlight``, ``interval`` and ``counts_in_legend``. Its
+    counts are saved before they are plotted, and plotted only when there is a
+    share to draw, which a search that matched nothing has none of. The
     comparison's span is separate because the app compares over the last six
     years when the plan is not partitioned by year, and the script has to name
     the span that ran. The harvest's checkpoints go to a directory of the plan's
@@ -213,11 +215,16 @@ def app_code_mirror(query, years=None, field=None, view="STANDARD",
             "",
             "# Compare how sub-topics co-occur with the search over time, as a",
             "# share of it (one count request per term per year, plus one per",
-            "# year for the reference topic). The plot shows in an interactive",
-            "# session, and this block saves nothing when the script is run",
-            "# with python.",
+            "# year for the reference topic).",
             f"cmp = sf.compare_topics({_join(cmp_args)})",
-            f"sf.plot_comparison({', '.join(plot_args)})",
+            "cmp.to_csv('scopus-comparison.csv', index=False)",
+            "",
+            "# Plot the shares when there are any. A search that matched nothing has",
+            "# none. The plot shows in an interactive session, and is not saved when",
+            "# the script is run with python.",
+            "shares = cmp.loc[cmp['query_type'] == 'comparison', 'comparison_percentage']",
+            "if shares.notna().any():",
+            f"    sf.plot_comparison({', '.join(plot_args)})",
         ]
     return "\n".join(lines)
 

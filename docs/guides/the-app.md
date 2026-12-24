@@ -126,7 +126,7 @@ with open("scopus-records.bib", "w", encoding="utf-8") as fh:
 sf.scopus_search_report(records, file="scopus-search-record.md")
 ```
 
-The script keeps its checkpoints in a directory of the plan's own, named `harvest-` and eight hexadecimal digits drawn from the query, the years, the field, the view and the partition. Running the same script again resumes from them, and a script for another search never overwrites them. Download script (.py) saves exactly what you see, as `scopusflow-script.py`. If you rename it, avoid `scopusflow.py`. Python looks in a script's own folder first for anything it imports, so a script of that name would import itself in place of the package.
+The script keeps its checkpoints in a directory of the plan's own, named `harvest-` and eight hexadecimal digits drawn from the query, the years, the field, the view and the partition. Running the same script again resumes from them, and a script for another search never overwrites them. With comparison terms entered, the script goes on to the comparison. It saves the counts as `scopus-comparison.csv` and then plots the shares, where there are any. Download script (.py) saves exactly what you see, as `scopusflow-script.py`. If you rename it, avoid `scopusflow.py`. Python looks in a script's own folder first for anything it imports, so a script of that name would import itself in place of the package.
 
 ## Compare topics
 
