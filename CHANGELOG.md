@@ -26,6 +26,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   said that only the plan's limits applied.
 - `scopus_search_report()` no longer says that the year limit of a merged
   harvest is unrecorded beside the expression that states it.
+- `read_records()` refuses a file with none of the record columns, such as one
+  separated by semicolons, and names the columns it found, where it returned
+  the table as it was. `write_records()`, `to_bibtex()` and `to_ris()` refuse
+  such a frame too.
+- `read_records()` keeps the titles 'None', 'null', 'nan' and 'N/A' in a CSV,
+  where it read them as missing. Only an empty field and `NA` are missing.
+- `extract_dois()` and `diff_dois()` refuse a frame without a `doi` column,
+  where they returned its column names as DOIs. They read a string as one DOI,
+  where they split it into characters.
+- `extract_dois()`, both diffs, `scopus_combine()` and the corpus writer clean
+  a DOI such as `doi: https://doi.org/10.1/a`, where it counted as another
+  record.
+- `to_bibtex()` writes a DOI as it stands, where it escaped underscores and
+  biblatex printed a wrong DOI. Export the records again if a `.bib` file made
+  by an earlier release has such a DOI.
+- `to_bibtex()` gives a valid entry for a title or abstract with an unpaired
+  brace, where BibTeX lost the fields after it and biber stopped. It braces a
+  group's name that holds the word 'and', where BibTeX read two authors, and
+  gives every entry its own citation key, where records without a year could
+  share one and BibTeX dropped the second.
+- `scopus_combine()` de-duplicates records that have a DOI column or an
+  identifier column alone, where it stopped with a `KeyError`.
 
 ### Changed
 

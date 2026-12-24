@@ -431,3 +431,19 @@ def test_a_set_that_has_lost_records_since_its_merge_brings_no_counts():
     assert joined["filtered"] is True
     later = sf.scopus_combine(sf.scopus_combine(ab.iloc[:50], a), a)
     assert later.attrs["combined"]["filtered"] is True
+
+
+@pytest.mark.parametrize("rule", [True, "id_or_doi", "id_then_doi"])
+def test_records_merge_on_the_one_key_column_they_have(rule):
+    # As read_records() returns a file that another tool wrote.
+    a = pd.DataFrame({"doi": ["10.1/a", "10.1/b", None], "title": ["A", "B", "C"]})
+    assert list(sf.scopus_combine(a, a, dedupe=rule)["title"]) == ["A", "B", "C", "C"]
+    b = pd.DataFrame({"scopus_id": ["1", "2"], "title": ["A", "B"]})
+    assert list(sf.scopus_combine(b, b, dedupe=rule)["title"]) == ["A", "B"]
+
+
+def test_records_without_a_key_column_cannot_be_de_duplicated():
+    a = pd.DataFrame({"title": ["A"]})
+    assert len(sf.scopus_combine(a, a)) == 2
+    with pytest.raises(ValueError, match="must have a scopus_id or doi column. Found 'title'"):
+        sf.scopus_combine(a, a, dedupe=True)

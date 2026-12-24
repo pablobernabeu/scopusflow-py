@@ -10,6 +10,7 @@ import pandas as pd
 
 from ._provenance import as_datetime, records_retrieved
 from .diff import _clean_one
+from .io import _found_columns
 from .records import RECORD_COLUMNS
 
 __all__ = ["scopus_combine"]
@@ -37,13 +38,20 @@ def _rule(dedupe) -> str | None:
     )
 
 
+def _column(frame: pd.DataFrame, name: str) -> pd.Series:
+    """A key column of ``frame``, every value missing where it has none."""
+    if name in frame.columns:
+        return frame[name]
+    return pd.Series([None] * len(frame), index=frame.index, dtype=object)
+
+
 def _legacy_key(frame: pd.DataFrame) -> pd.Series:
     """The R twin's 0.4.0 key, unchanged, so that ``dedupe="id_then_doi"``
     reproduces a set that release de-duplicated exactly: the Scopus identifier,
     failing that the DOI lower-cased but not otherwise cleaned, failing that
     the row."""
-    ids = frame["scopus_id"].astype("string")
-    dois = frame["doi"].astype("string").str.lower()
+    ids = _column(frame, "scopus_id").astype("string")
+    dois = _column(frame, "doi").astype("string").str.lower()
     key = pd.Series("row:" + frame.index.astype(str), index=frame.index, dtype="string")
     key = key.mask(dois.notna(), "doi:" + dois)
     return key.mask(ids.notna(), "id:" + ids)
@@ -69,8 +77,9 @@ def _record_groups(frame: pd.DataFrame, rule: str) -> tuple[list[str], list[str]
     ``scopus_dedupe_groups()`` computes the same keys, so both twins keep the
     same rows.
     """
-    ids = [_identifier(v) for v in frame["scopus_id"]]
-    dois = [None if (d := _clean_one(v)) is None else d.lower() for v in frame["doi"]]
+    ids = [_identifier(v) for v in _column(frame, "scopus_id")]
+    dois = [None if (d := _clean_one(v)) is None else d.lower()
+            for v in _column(frame, "doi")]
     owners: dict[str, list[str]] = {}
     for ident, doi in zip(ids, dois, strict=True):
         if ident is not None and doi is not None:
@@ -309,8 +318,9 @@ def scopus_combine(*sets, dedupe: bool | str = False) -> pd.DataFrame:
     Raises
     ------
     ValueError
-        When ``dedupe`` is neither a bool nor the name of a rule, or an input
-        is not a record frame.
+        When ``dedupe`` is neither a bool nor the name of a rule, when an input
+        is not a record frame, or when records to de-duplicate have neither a
+        ``scopus_id`` nor a ``doi`` column.
 
     References
     ----------
@@ -347,6 +357,10 @@ def scopus_combine(*sets, dedupe: bool | str = False) -> pd.DataFrame:
     rules = list(dict.fromkeys([*earlier.rules, rule]))
     shared = earlier.shared_dois
     if rule is not None:
+        if out.columns.intersection(["scopus_id", "doi"]).empty:
+            raise ValueError(
+                "To de-duplicate, the records must have a scopus_id or doi column. "
+                + _found_columns(out.columns))
         keys, now_shared = _record_groups(out, rule)
         shared = list(dict.fromkeys([*shared, *now_shared]))
         out = out[~pd.Series(keys, dtype=object).duplicated().to_numpy()].reset_index(
