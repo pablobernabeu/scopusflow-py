@@ -17,7 +17,8 @@ from pathlib import Path
 import pandas as pd
 
 from ._provenance import json_safe
-from .fetch import _CHECKPOINT_TEXT, _as_whole_numbers, _read_csv_records
+from .fetch import _CHECKPOINT_INTEGER, _CHECKPOINT_TEXT, _as_whole_numbers
+from .records import EXTENDED_COLUMNS, RECORD_COLUMNS
 
 __all__ = ["write_records", "read_records"]
 
@@ -32,6 +33,31 @@ _PANDAS_ATTRS_KEY = b"PANDAS_ATTRS"
 _SCHEMA = 1
 
 _FORMATS = {".parquet": "parquet", ".csv": "csv"}
+
+#: Every column a record set can have.
+_KNOWN_COLUMNS = {*RECORD_COLUMNS, "authkeywords", *EXTENDED_COLUMNS, "abstract"}
+
+
+def _found_columns(columns) -> str:
+    """The sentence that names the columns an input has, the first ten of them
+    when there are more. The R twin writes the same sentence."""
+    names = [f"'{name}'" for name in columns]
+    if not names:
+        return "Found no columns."
+    more = f" and {len(names) - 10} more" if len(names) > 10 else ""
+    return f"Found {', '.join(names[:10])}{more}."
+
+
+def _check_record_columns(columns, name: str, advice: str = "") -> None:
+    """Refuse an input with no column of a record set. One column is enough,
+    since a table written elsewhere may lack the rest. ``advice`` ends the
+    message."""
+    if not _KNOWN_COLUMNS.isdisjoint(columns):
+        return
+    raise ValueError(
+        f"{name} must have record columns such as scopus_id, doi or title. "
+        + _found_columns(columns) + advice
+    )
 
 
 def _format(path) -> str:
@@ -152,6 +178,29 @@ def _stored_attrs(metadata, restored: dict, path) -> dict:
     return dict(stored.get("attrs") or {})
 
 
+def _read_csv(path) -> pd.DataFrame:
+    """Read a record table from CSV, the record columns as the text in the file
+    but for the whole numbers of the schema.
+
+    An empty field is missing, and so is ``NA``, which the R twin writes for a
+    missing value. pandas would by default also read ``None``, ``null``, ``nan``
+    and ``N/A`` as missing, each of which can be a title. A column the user
+    added takes the type pandas infers.
+    """
+    # The header is read and checked first, because the rows of a file
+    # separated by another character need not parse at all.
+    try:
+        header = list(pd.read_csv(path, nrows=0).columns)
+    except pd.errors.EmptyDataError:
+        header = []
+    advice = " Its fields must be separated by commas." if len(header) == 1 else ""
+    _check_record_columns(header, "The file", advice)
+    numbers = ("entry_number", *_CHECKPOINT_INTEGER)
+    text = {column: "string" for column in _KNOWN_COLUMNS.intersection(header).difference(numbers)}
+    frame = pd.read_csv(path, dtype=text, keep_default_na=False, na_values=["", "NA"])
+    return _as_whole_numbers(frame)
+
+
 def read_records(path) -> pd.DataFrame:
     """Read a record set saved by
     [`write_records`][scopusflow.io.write_records].
@@ -165,6 +214,16 @@ def read_records(path) -> pd.DataFrame:
     ``fields="extended"`` adds are read the same way, ``open_access`` as a
     nullable integer and the rest as strings, so an ISSN such as ``"00368075"``
     keeps its leading zeros.
+
+    A file written by another tool reads back as well, provided that it spells
+    at least one column as [`to_records`][scopusflow.records.to_records] does
+    and, for CSV, that commas separate its fields. Any other column, such as a
+    screening decision you added, is kept. Parquet keeps its type. From a CSV,
+    it takes the type pandas infers, so a code such as ``007`` becomes the
+    number 7. An empty CSV field
+    reads as missing, and so does the text ``NA``, which the R package writes
+    for a missing value. A field that holds the word ``NA`` itself therefore
+    reads as missing too.
 
     A parquet file comes back with the provenance it was saved with in
     ``attrs``, so its search record reads as the original's did. A parquet
@@ -180,6 +239,12 @@ def read_records(path) -> pd.DataFrame:
     -------
     pandas.DataFrame
         The records, with any provenance in ``attrs``.
+
+    Raises
+    ------
+    ValueError
+        When the file has none of the columns of a record set. The message
+        names the columns it has.
     """
     fmt = _format(path)
     if fmt == "parquet":
@@ -187,10 +252,11 @@ def read_records(path) -> pd.DataFrame:
     if not Path(path).exists():
         raise FileNotFoundError(f"File not found: {path}")
     if fmt == "csv":
-        frame = _read_csv_records(path)
+        frame = _read_csv(path)
         attrs: dict = {}
     else:
         table = pq.read_table(path)
+        _check_record_columns(table.column_names, "The file")
         frame = table.to_pandas()
         attrs = _stored_attrs(table.schema.metadata, frame.attrs, path)
         for column in _CHECKPOINT_TEXT:

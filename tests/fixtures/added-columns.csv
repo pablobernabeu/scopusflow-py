@@ -1,0 +1,5 @@
+entry_number,scopus_id,doi,title,year,include,note 1
+1,85000000001,10.1000/fixture.a,None,2020,yes,007
+2,85000000002,10.1000/fixture.b,null,2021,no,1.0
+3,85000000003,10.1000/fixture.c,nan,NA,,N/A
+4,85000000004,NA,N/A,,NA,"NaN, twice"
