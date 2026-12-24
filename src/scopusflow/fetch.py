@@ -318,6 +318,39 @@ _LEGACY_PAGING = "cursor"
 #: written by the same plan and its warning says so.
 _IDENTITY = ("query", "view", "page_size")
 
+#: The ``ScopusSearch`` arguments that leave the search as it is: they shape how
+#: pybliometrics runs it and reads the reply.
+_RUN_ARGUMENTS = frozenset({
+    "refresh", "verbose", "download", "unescape", "integrity_fields", "integrity_action",
+})
+
+#: The request parameters that hold a credential, in lower case. They are never
+#: recorded.
+_CREDENTIALS = frozenset({"apikey", "insttoken", "access_token"})
+
+
+def _json_value(value):
+    """``value`` in a form ``json.dumps`` writes and reads back equal."""
+    if hasattr(value, "tolist"):  # a NumPy scalar or array, or a pandas Series
+        value = value.tolist()
+    if isinstance(value, (str, bool, int, float)):
+        return value
+    if isinstance(value, (list, tuple)):
+        return [_json_value(v) for v in value]
+    return str(value)
+
+
+def _request_arguments(kwargs: dict) -> dict:
+    """The arguments in ``kwargs`` that change what the search asks for, such as
+    ``subj`` or ``date``, in a form JSON can hold. One given as ``None`` is not
+    sent, so it is left out."""
+    return {
+        name: _json_value(value)
+        for name, value in sorted(kwargs.items())
+        if value is not None and name not in _RUN_ARGUMENTS
+        and name.lower() not in _CREDENTIALS
+    }
+
 
 def _resolve_cursor(cursor, kwargs: dict) -> bool:
     """Whether a harvest pages by cursor, from ``cursor`` and any
@@ -397,6 +430,21 @@ def _manifest_mismatch(manifest: dict, identity: dict) -> str | None:
     for key in _IDENTITY:
         if manifest.get(key) != identity[key]:
             return f"{key} {manifest.get(key)!r}, not {identity[key]!r}"
+    return None
+
+
+def _request_mismatch(manifest: dict | None, asked: dict) -> str | None:
+    """How the request arguments a checkpoint was fetched with differ from those
+    ``asked`` for, or ``None`` when they are the same. A manifest that names
+    none, and a checkpoint without a manifest, count as fetched with none."""
+    recorded = (manifest or {}).get("request")
+    if not isinstance(recorded, dict):
+        recorded = {}
+    for name in sorted({*recorded, *asked}):
+        if recorded.get(name) != asked.get(name):
+            was, wanted = (f"{name} {given[name]!r}" if name in given else f"no {name}"
+                           for given in (recorded, asked))
+            return f"{was} where this harvest has {wanted}"
     return None
 
 
@@ -502,11 +550,12 @@ def fetch_plan(
     an interrupted or quota-limited run resumes without re-fetching finished
     cells. A ``cache_dir`` belongs to one plan. Checkpoints are keyed by
     cell number, and each is written with a manifest beside it,
-    ``cell-NNN.json``, recording the query as sent, the view, the page size
-    and the paging mode, with the cell's row count, reported total,
+    ``cell-NNN.json``, recording the query as sent, the view, the page size,
+    the paging mode and any argument that filters the search, such as ``subj``
+    (see below), with the cell's row count, reported total,
     retrieval time and scopusflow version. On resume, a checkpoint is served
-    only when its manifest's query, view, page size and paging match the
-    cell's, an empty checkpoint included. The query and view its rows record
+    only when its manifest's query, view, page size, paging and filters match
+    the cell's, an empty checkpoint included. The query and view its rows record
     must match as well, and it must hold as many rows as the manifest
     records, so a checkpoint replaced while its manifest was left in place
     is not served under the old manifest. One written by a different plan is
@@ -593,7 +642,14 @@ def fetch_plan(
     cell, ``refresh`` among them (see below). ``subscriber`` is the exception:
     it is read as the paging choice, as described under ``cursor``. A ``count``
     among them replaces the plan's ``page_size`` as the number of records asked
-    for per request, and is the page size each manifest records.
+    for per request, and is the page size each manifest records. The arguments
+    that change what is asked for, ``count`` among them, are kept as a dict in
+    ``attrs["request_args"]``, which is left out when there are none. Those
+    that only shape the run (``refresh``, ``verbose``, ``download``,
+    ``unescape``, ``integrity_fields`` and ``integrity_action``) are not kept,
+    and neither is a key or token. A checkpoint fetched with other filters is
+    warned about and refetched. One written before manifests recorded the
+    filters counts as fetched without any.
 
     Every cell is fetched with ``refresh=True`` unless you pass ``refresh``
     yourself, so a run spends quota on each cell it does not resume from a
@@ -690,6 +746,12 @@ def fetch_plan(
     # __version__ is not bound until after that import returns.
     from . import __version__
 
+    # Taken before the page size joins kwargs below. A caller's own count is the
+    # page size each manifest records, so it is no part of the filters compared
+    # on resume.
+    request_args = _request_arguments(kwargs)
+    filters = {name: value for name, value in request_args.items() if name != "count"}
+
     cells = plan.cells()
     total = len(cells)
     frames: list[pd.DataFrame] = []
@@ -755,6 +817,8 @@ def fetch_plan(
                 mismatch = _rows_mismatch(cached, query, cell.view)
                 if mismatch is None and manifest is not None:
                     mismatch = _manifest_mismatch(manifest, identity)
+                if mismatch is None:
+                    mismatch = _request_mismatch(manifest, filters)
                 recorded = _LEGACY_PAGING if manifest is None else manifest.get("paging")
                 # Every version that writes manifests records the mode in
                 # them, so a manifest naming none is treated as another plan's.
@@ -902,6 +966,7 @@ def fetch_plan(
                 written_manifest = {
                     "schema": _MANIFEST_SCHEMA,
                     **identity,
+                    **({"request": filters} if filters else {}),
                     "n_records": len(frame),
                     "reported_total": cell_total,
                     "retrieved_at": None if stamp is None else iso_utc(stamp),
@@ -969,6 +1034,10 @@ def fetch_plan(
     # The view decides whether authors are first authors or author lists, so
     # top() can say what a tally by author counts, as the R twin does.
     out.attrs["view"] = plan.view
+    # The plan does not hold these, so without them the record of the search
+    # would leave out a filter it was run with.
+    if request_args:
+        out.attrs["request_args"] = request_args
     # Combined as the R twin combines its cells. The earliest time is kept,
     # since a set is only as fresh as its oldest cell, and so is the latest,
     # the last search, which PRISMA-S item 13 asks for. Every version that

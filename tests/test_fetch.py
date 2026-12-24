@@ -763,6 +763,61 @@ def test_a_count_given_as_a_numpy_integer_is_recorded_as_a_plain_one(monkeypatch
     assert len(sent) == 1
 
 
+def test_a_checkpoint_answers_only_the_filters_it_was_fetched_with(monkeypatch, tmp_path):
+    # The filter never enters the query, so a filtered cell was served to an
+    # unfiltered harvest, and the reverse, without a word.
+    sent = _counting_search(monkeypatch, [{"eid": "2-s2.0-1", "doi": "10.1/a"}])
+    plan = SearchPlan("graphene", years=[2015])
+
+    def fetch(**kwargs):
+        return fetch_plan(plan, cache_dir=str(tmp_path), **kwargs)
+
+    fetch(subj="COMP")
+    assert _manifest(tmp_path)["request"] == {"subj": "COMP"}
+    with pytest.warns(UserWarning, match=r"different plan \(subj 'COMP' where this harvest "
+                                         r"has no subj\)"):
+        out = fetch()
+    assert len(sent) == 2
+    assert "request" not in _manifest(tmp_path)
+    assert "request_args" not in out.attrs
+    with pytest.warns(UserWarning, match=r"\(no subj where this harvest has subj 'COMP'\)"):
+        fetch(subj="COMP")
+    assert len(sent) == 3
+
+    # The same filter, and an argument that only shapes the run, cost nothing.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        out = fetch(subj="COMP", verbose=True, unescape=False, sort=None)
+        assert out.attrs["request_args"] == {"subj": "COMP"}
+    assert len(sent) == 3
+
+    # A checkpoint without a manifest counts as unfiltered.
+    (tmp_path / "cell-001.json").unlink()
+    with pytest.warns(UserWarning, match="no subj where this harvest has subj 'COMP'"):
+        fetch(subj="COMP")
+    assert len(sent) == 4
+
+
+def test_a_harvest_records_its_request_arguments_in_a_json_form(monkeypatch, tmp_path):
+    import numpy as np
+
+    _counting_search(monkeypatch, [{"eid": "2-s2.0-1", "doi": "10.1/a"}])
+    arguments = {"subj": ("COMP", "MATH"), "count": np.int64(25), "date": np.int64(2015),
+                 "refresh": True, "verbose": False, "download": True,
+                 "integrity_fields": ["eid"], "integrity_action": "warn",
+                 "apikey": "not-a-real-key", "insttoken": "not-a-real-token"}
+    kept = {"subj": ["COMP", "MATH"], "count": 25, "date": 2015}
+    for _ in range(2):  # fetched, then served from the checkpoint
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            out = fetch_plan(SearchPlan("x"), cache_dir=str(tmp_path), **arguments)
+        assert out.attrs["request_args"] == kept
+        assert json.loads(json.dumps(out.attrs["request_args"])) == kept
+    # No credential reaches the disk or the result.
+    assert "not-a-real" not in json.dumps(out.attrs)
+    assert not any(b"not-a-real" in p.read_bytes() for p in tmp_path.iterdir())
+
+
 def test_a_zero_row_checkpoint_is_not_served_to_a_different_query(monkeypatch, tmp_path):
     # Mirrors the R twin's test-cache.R. An empty cell has no query values in
     # its rows, so only the manifest's own copy of the query can reject it.
