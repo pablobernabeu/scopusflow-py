@@ -265,10 +265,13 @@ def _legend_layout(ax, labels, fontsize: float = 8) -> tuple[int, list[str]]:
     """The number of columns and the wrapped labels of a legend that fits the
     width of ``ax``. Two columns hold more than eight topics, unless their names
     are too long to stand side by side."""
-    from matplotlib.textpath import TextPath
+    from matplotlib.font_manager import FontProperties
+    from matplotlib.textpath import text_to_path
 
     room = ax.get_window_extent().width * 72 / ax.figure.dpi
-    widths = [TextPath((0, 0), text, size=fontsize).get_extents().width for text in labels]
+    font = FontProperties(size=fontsize)
+    widths = [text_to_path.get_text_width_height_descent(text, font, False)[0]
+              for text in labels]
     # matplotlib's default spacing, in points: each entry has a line of 2 em and
     # a gap of 0.8 em before its text, columns stand 2 em apart, and the legend
     # keeps 0.9 em clear of the axes on either side.
