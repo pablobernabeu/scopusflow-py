@@ -12,6 +12,8 @@ passed in keeps the layout of its own figure.
 from __future__ import annotations
 
 import math
+import re
+import textwrap
 
 import pandas as pd
 
@@ -131,7 +133,9 @@ def plot_top(top: pd.DataFrame, ax=None):
 
     # Reverse so the largest count sits at the top of the chart.
     ordered = top.iloc[::-1]
-    bars = ax.barh(ordered["value"].astype(str), ordered["n"], color=_TOP_COLOUR)
+    # Long names are wrapped, so that they leave room for the bars.
+    names = [_wrap(str(value), 45) for value in ordered["value"]]
+    bars = ax.barh(names, ordered["n"], color=_TOP_COLOUR)
     labels = [f"{int(n):,}" for n in ordered["n"]]
     ax.bar_label(bars, labels=labels, padding=3, fontsize=8, color="#4d4d4d")
     # Headroom derived from the widest label, so the count on the longest bar
@@ -163,16 +167,31 @@ def _wilson(x, n, z: float = 1.96):
     return lower, upper
 
 
-def _spread_positions(values, gap: float):
+def _wrap(text: str, width: int) -> str:
+    """Break ``text`` at its spaces into lines of at most ``width`` characters.
+    A record count at its end, '(n = 1,204)', stays in one piece, and a word
+    longer than a whole line is cut to fit. Text that fits is left as it is."""
+    if len(text) <= width:
+        return text
+    glued = re.sub(r" \(n = ([0-9,]+)\)$", " (n\u00a0=\u00a0\\1)", text)
+    lines = textwrap.wrap(glued, width, break_on_hyphens=False)
+    return "\n".join(lines).replace("\u00a0", " ")
+
+
+def _spread_positions(values, gap):
     """Move label positions apart so that no two are closer than ``gap``, in
     their original order, moving each as little as possible (upwards). Used to
-    keep direct end-labels legible where lines converge at the right edge."""
+    keep direct end-labels legible where lines converge at the right edge.
+    ``gap`` is one height for every label, or the height of each, in which case
+    two neighbours keep half of each height between them."""
+    gaps = [gap] * len(values) if isinstance(gap, (int, float)) else list(gap)
     order = sorted(range(len(values)), key=lambda i: values[i])
     adjusted = list(values)
     for k in range(1, len(order)):
         i, prev = order[k], order[k - 1]
-        if adjusted[i] < adjusted[prev] + gap:
-            adjusted[i] = adjusted[prev] + gap
+        step = (gaps[i] + gaps[prev]) / 2
+        if adjusted[i] < adjusted[prev] + step:
+            adjusted[i] = adjusted[prev] + step
     return adjusted
 
 
@@ -184,7 +203,8 @@ def _decollide_once(ax, anns, xs, y_true, ymax, min_gap, fontsize=8):
     the current layout, never a fixed fraction of the axis range, so the
     de-collision holds at the figure's actual size. The line height comes from
     the font size and dpi, never from each label's window extent, which keeps
-    the gap uniform across labels of different widths. It is meant to
+    the gap uniform across labels of different widths. A wrapped label takes
+    the height of its lines. It is meant to
     run from a draw (see the handler in :func:`plot_comparison`). Mirrors the R
     plot's vertical label de-collision."""
     try:
@@ -194,9 +214,11 @@ def _decollide_once(ax, anns, xs, y_true, ymax, min_gap, fontsize=8):
         line_data = abs(inv.transform((0, line_px))[1] - inv.transform((0, 0))[1])
     except Exception:
         return False
-    gap = max(min_gap, line_data)
-    adjusted = _spread_positions(y_true, gap)
-    overflow = max(adjusted) - ymax
+    # What the lines after the first add to each label's height.
+    extra = [ann.get_text().count("\n") * line_data for ann in anns]
+    gaps = [max(min_gap, line_data) + e for e in extra]
+    adjusted = _spread_positions(y_true, gaps)
+    overflow = max(y + e / 2 for y, e in zip(adjusted, extra, strict=True)) - ymax
     if overflow > 0:
         adjusted = [y - overflow for y in adjusted]
     moved = False
@@ -234,6 +256,27 @@ def _free_corner(x, y, xlim, ylim):
     return corners[int(np.argmax(clearance))][1]
 
 
+def _legend_layout(ax, labels, fontsize: float = 8) -> tuple[int, list[str]]:
+    """The number of columns and the wrapped labels of a legend that fits the
+    width of ``ax``. Two columns hold more than eight topics, unless their names
+    are too long to stand side by side."""
+    from matplotlib.textpath import TextPath
+
+    room = ax.get_window_extent().width * 72 / ax.figure.dpi
+    widths = [TextPath((0, 0), text, size=fontsize).get_extents().width for text in labels]
+    # matplotlib's default spacing, in points: each entry has a line of 2 em and
+    # a gap of 0.8 em before its text, columns stand 2 em apart, and the legend
+    # keeps 0.9 em clear of the axes on either side.
+    entry, between, border = 2.8 * fontsize, 2 * fontsize, 1.8 * fontsize
+    if len(labels) > 8:
+        half = math.ceil(len(labels) / 2)
+        if max(widths[:half]) + max(widths[half:]) + 2 * entry + between + border <= room:
+            return 2, list(labels)
+    per_character = max(w / max(len(text), 1) for w, text in zip(widths, labels, strict=True))
+    width = max(int((room - entry - border) / per_character), 10)
+    return 1, [_wrap(text, width) for text in labels]
+
+
 def plot_comparison(comparison: pd.DataFrame, highlight=None, interval: bool = True,
                     counts_in_legend: bool = True, ax=None, legend_inside: bool = False):
     """Plot each comparison topic's share of the reference literature over time.
@@ -249,6 +292,8 @@ def plot_comparison(comparison: pd.DataFrame, highlight=None, interval: bool = T
     Without ``highlight``, eight topics or fewer are labelled at the ends of
     their lines, and more than eight are named in a legend instead. With
     ``highlight``, only that topic's line is labelled, and no legend is drawn.
+    A label longer than 40 characters is wrapped, and topics whose names take
+    too many lines to stand one above the other are named in the legend.
     ``legend_inside`` takes effect only when a legend is drawn. With either
     setting, the legend is drawn inside the axes. With the default ``False``,
     matplotlib picks the position that overlaps the plotted data least
@@ -323,7 +368,7 @@ def plot_comparison(comparison: pd.DataFrame, highlight=None, interval: bool = T
         ax.scatter(sub["year"], sub["comparison_percentage"], color=colour, s=14, zorder=3)
         last = sub.iloc[-1]
         label_points.append((float(last["year"]), float(last["comparison_percentage"]),
-                             _label(topic), colour, is_hi))
+                             _wrap(_label(topic), 40), colour, is_hi))
 
     # Cap the y-axis at the next 5% above the data (and bands), as the R plot
     # does, to remove dead headroom.
@@ -336,11 +381,13 @@ def plot_comparison(comparison: pd.DataFrame, highlight=None, interval: bool = T
     ax.set_ylim(0, ymax)
 
     # Label the lines directly when they fit legibly; otherwise fall back to a
-    # legend. The gap is the minimum vertical separation between labels.
+    # legend. The gap is the minimum vertical separation between labels, and
+    # between the lines of a wrapped one.
     gap = ymax * 0.055
+    n_lines = sum(p[2].count("\n") + 1 for p in label_points)
     if highlight is not None:
         to_label = [p for p in label_points if p[4]]
-    elif len(topics) <= 8 and (len(topics) - 1) * gap <= ymax:
+    elif len(topics) <= 8 and (n_lines - 1) * gap <= ymax:
         to_label = label_points
     else:
         to_label = []
@@ -350,8 +397,12 @@ def plot_comparison(comparison: pd.DataFrame, highlight=None, interval: bool = T
                 (float(df["year"].min()), float(df["year"].max())), (0.0, ymax))
         else:
             legend_loc = "best"
-        ax.legend(fontsize=8, loc=legend_loc, frameon=False,
-                  ncol=2 if len(topics) > 8 else 1)
+        handles, names = ax.get_legend_handles_labels()
+        ncol, names = _legend_layout(ax, names)
+        # On a pale ground, as in the R plot, so that the names stay legible where
+        # they cover the lines.
+        ax.legend(handles, names, fontsize=8, loc=legend_loc, ncol=ncol,
+                  frameon=True, framealpha=0.7, edgecolor="none")
 
     # Place each label just past its line's endpoint. The labels are spread
     # apart at the end (see _decollide_once), once the final layout is known,
@@ -370,7 +421,7 @@ def plot_comparison(comparison: pd.DataFrame, highlight=None, interval: bool = T
             # label tied to its line without one.
             anns.append(ax.annotate(
                 topic, xy=(x, y_true), xytext=(x + dx, y_true), textcoords="data",
-                va="center", ha="left", fontsize=8, color=colour,
+                va="center", ha="left", fontsize=8, linespacing=1, color=colour,
                 annotation_clip=False,
             ))
             label_xs.append(x + dx)
@@ -380,11 +431,13 @@ def plot_comparison(comparison: pd.DataFrame, highlight=None, interval: bool = T
     _year_axis(ax)
     _whole_ticks(ax.yaxis)
     ax.yaxis.set_major_formatter(mticker.PercentFormatter(xmax=100, decimals=0))
+    subtitle = "" if ref_label is None else _wrap(
+        f"Each line: % of '{ref_label}' records that also match the topic", 75)
     ax.set_title("Topic share within a reference literature, over time",
-                 loc="left", fontsize=12, pad=22)
-    if ref_label:
+                 loc="left", fontsize=12, pad=22 + 12.5 * subtitle.count("\n"))
+    if subtitle:
         ax.annotate(
-            f"Each line: % of '{ref_label}' records that also match the topic",
+            subtitle,
             xy=(0, 1), xycoords="axes fraction", xytext=(0, 6),
             textcoords="offset points", ha="left", va="bottom",
             fontsize=9, color="#555555",
@@ -537,7 +590,7 @@ def plot_scopus_intersections(x, highlight=None, highlight_label=None, ax=None):
                 va="center", ha="left", fontsize=8, color="#4d4d4d")
 
     ax.set_yticks(range(len(df)))
-    ax.set_yticklabels(df["label"])
+    ax.set_yticklabels([_wrap(str(label), 45) for label in df["label"]])
     ax.set_xscale("log")
     ax.set_xlim(lo, hi)
     ax.xaxis.set_major_formatter(

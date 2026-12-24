@@ -223,3 +223,63 @@ def test_the_share_axis_labels_each_tick_with_its_own_value():
     ax = plot_comparison(cmp)
     assert ax.get_ylim()[1] == 20
     assert all(label == f"{at:g}%" for at, label in _ticks(ax.yaxis))
+
+
+def test_wrap_breaks_at_spaces_and_keeps_the_count_in_one_piece():
+    from scopusflow.plots import _wrap
+
+    long = '"virtual reality" OR "augmented reality" (n = 1,462)'
+    assert _wrap(long, 80) == long
+    assert _wrap(long, 42) == '"virtual reality" OR "augmented reality"\n(n = 1,462)'
+    # A word wider than a whole line is cut to fit, and a hyphen is no break.
+    assert _wrap("abcdefghijk l (n = 5)", 9) == "abcdefghi\njk l\n(n = 5)"
+    assert _wrap("solid-state cell", 8) == "solid-st\nate cell"
+
+
+def _named(names):
+    """A comparison frame whose topics carry the given names."""
+    cmp = _comparison_frame(n_topics=len(names))
+    return cmp.replace({"abridged_query": {f"topic {i}": n for i, n in enumerate(names)}})
+
+
+def test_long_topic_names_are_wrapped_rather_than_cut(recwarn):
+    long = ('"virtual reality" OR "augmented reality" OR "mixed reality" OR '
+            '"extended reality" OR "immersive environment"')
+    for highlight in (None, long):
+        ax = plot_comparison(_named(["gamification", long]), highlight=highlight)
+        assert _on_the_page(ax)
+        label = next(t for t in ax.texts if "immersive" in t.get_text())
+        assert label.get_text().replace("\n", " ") == f"{long} (n = 33)"
+    # Wrapped labels keep a whole label's height between them.
+    ax = plot_comparison(_named([f"topic {i} in energy storage and conversion devices"
+                                 for i in range(5)]))
+    ax.figure.canvas.draw()
+    boxes = sorted((t.get_window_extent() for t in ax.texts if "energy" in t.get_text()),
+                   key=lambda b: b.y0)
+    assert len(boxes) == 5
+    assert all(below.y1 <= above.y0 for below, above in zip(boxes, boxes[1:], strict=False))
+    # So is a long reference, and the names of the rows of a bar chart.
+    cmp = _comparison_frame(n_topics=2).replace({"abridged_query": {"reference": long}})
+    assert _on_the_page(plot_comparison(cmp))
+    assert _on_the_page(plot_top(pd.DataFrame({"value": [long, "Carbon"], "n": [2, 1]})))
+    assert not [w for w in recwarn if "constrained_layout" in str(w.message)]
+
+
+def test_a_legend_of_many_topics_fits_the_axes():
+    def legend_of(names, **kwargs):
+        ax = plot_comparison(_named(names), **kwargs)
+        ax.figure.canvas.draw()
+        legend, inside = ax.get_legend().get_window_extent(), ax.get_window_extent()
+        assert legend.x0 >= inside.x0 - 1 and legend.x1 <= inside.x1 + 1
+        return ax.get_legend()
+
+    short = [f"further topic {i}" for i in range(10)]
+    long = [f"{name} in energy storage and conversion" for name in short]
+    longer = [f"{name} and in the recovery of heat from industry" for name in long]
+    assert legend_of(short)._ncols == 2
+    for legend_inside in (False, True):
+        assert legend_of(long, legend_inside=legend_inside)._ncols == 1
+        wrapped = legend_of(longer, legend_inside=legend_inside)
+        assert all("\n" in t.get_text() for t in wrapped.get_texts())
+    # Eight names that take three lines each cannot stand one above the other.
+    assert len(legend_of([f"{name} and of steam" for name in longer[:8]]).get_texts()) == 8
