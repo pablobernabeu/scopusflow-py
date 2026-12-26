@@ -3,10 +3,13 @@ the page built in this process, which needs NiceGUI and skips without it (no
 server, no network)."""
 
 import ast
+import asyncio
+import contextlib
 import logging
 import pathlib
 import re
 import sys
+import threading
 import types
 import warnings
 
@@ -17,6 +20,7 @@ from scopusflow.app_helpers import (
     app_code_mirror,
     app_comparison_cost,
     app_fetch_notice,
+    app_incomplete_note,
     app_parse_progress,
     app_session_dir,
     app_years_code,
@@ -262,6 +266,35 @@ def test_the_scripts_the_app_writes_keep_each_plans_checkpoints_apart(monkeypatc
         warnings.simplefilter("error", UserWarning)
         _run_script_harvest(first)
     assert len(sent) == 4
+
+
+@pytest.mark.parametrize("matches", [0, 1])
+def test_the_script_runs_to_its_end_and_saves_its_comparison(
+        monkeypatch, tmp_path, matches):
+    # plot_comparison() refuses a comparison with no share to draw, so the script
+    # of a search that matched nothing ended in an error, with the counts it had
+    # paid for unsaved.
+    import scopusflow as sf
+
+    _stand_in_search(monkeypatch, total=matches, found=matches)
+    monkeypatch.setattr(sys.modules["pybliometrics"], "init", lambda: None, raising=False)
+    monkeypatch.chdir(tmp_path)
+    plotted = []
+    draw = sf.plot_comparison
+
+    def plot_comparison(cmp, **kwargs):
+        if not matches:
+            draw(cmp, **kwargs)
+        plotted.append(cmp)
+
+    monkeypatch.setattr(sf, "plot_comparison", plot_comparison)
+    code = app_code_mirror(query="graphene", years=range(2020, 2022),
+                           compare_terms=["machine learning"])
+    exec(compile(code, "<script>", "exec"), {})
+    assert {p.name for p in tmp_path.iterdir() if p.is_file()} == {
+        "scopus-records.csv", "scopus-records.bib", "scopus-search-record.md",
+        "scopus-comparison.csv"}
+    assert len(plotted) == matches
 
 
 def _download_names():
@@ -511,6 +544,53 @@ def test_switching_demo_mode_off_during_a_demo_harvest_leaves_it_replayed(monkey
     assert "graphene supercapacitor" not in saved["text"]
 
 
+@pytest.mark.parametrize("simulated", [True, False])
+def test_switching_demo_mode_during_a_comparison_leaves_its_note_true(
+        monkeypatch, simulated):
+    # The note says that the counts under the figure are invented. It read the
+    # switch once the comparison had ended, so flipping it on the way dropped
+    # the note from invented counts or put it under real ones.
+    pytest.importorskip("nicegui")
+    pytest.importorskip("matplotlib")
+    from nicegui import core, run
+
+    import scopusflow as sf
+    import scopusflow.app as app
+
+    monkeypatch.setattr(app, "_init_key", lambda key: None)
+    client, elements = _build_page(monkeypatch)
+    demo = next(e for e in _of_type(elements, "Switch")
+                if e.text == "Demo mode (no key needed)")
+    demo.value = simulated
+    next(e for e in _of_type(elements, "Input")
+         if e._props.get("label") == "Scopus API key").value = "a-key"
+    ran = []
+
+    async def switched_during_the_run(function, *args, **kwargs):
+        ran.append(function)
+        demo.value = not simulated
+        return app._demo_comparison(args[0], args[1], args[2])
+
+    monkeypatch.setattr(run, "io_bound", switched_during_the_run)
+    built = set(client.elements)
+    compare = next(e for e in _of_type(elements, "Button") if e.text == "Compare topics")
+
+    def drawn():
+        return [e for i, e in client.elements.items() if i not in built]
+
+    async def comparison():
+        monkeypatch.setattr(core, "loop", asyncio.get_running_loop())
+        _click(compare)
+        # The download button closes the comparison's results.
+        await _until(lambda: any(e.text == "Comparison (.csv)"
+                                 for e in _of_type(drawn(), "Button")))
+        return [e.text for e in _of_type(drawn(), "Label")]
+
+    labels = asyncio.run(comparison())
+    assert ran == [app._demo_compare_worker if simulated else sf.compare_topics]
+    assert any("illustrative" in text for text in labels) is simulated
+
+
 def test_demo_compare_worker_streams_parseable_progress(monkeypatch):
     import scopusflow.app as app
 
@@ -700,6 +780,47 @@ def test_a_pasted_key_leaves_an_existing_configuration_as_it_was(pyb_home, tmp_p
     assert list(pyb_home["temp"].iterdir()) == []
 
 
+def _write_configuration(pyb_home, tmp_path, **authentication):
+    """A pybliometrics configuration of the user's own, under ``tmp_path``."""
+    from configparser import ConfigParser
+
+    config = ConfigParser()
+    config.optionxform = str
+    config["Directories"] = {api: str(tmp_path / "own-cache" / api)
+                             for api in pyb_home["startup"].DEFAULT_PATHS}
+    config["Authentication"] = authentication
+    config["Requests"] = {}
+    pyb_home["config_file"].parent.mkdir(parents=True, exist_ok=True)
+    with open(pyb_home["config_file"], "w", encoding="utf-8") as fh:
+        config.write(fh)
+
+
+@pytest.mark.parametrize("authentication, tokens", [
+    # The script the app writes calls init(), which sends the configured token,
+    # while init(keys=[...]) leaves it out.
+    ({"APIKey": PASTED, "InstToken": "TOKEN-A"}, ["TOKEN-A"]),
+    # The lists pair by position.
+    ({"APIKey": f"OTHER-KEY, {PASTED}", "InstToken": "TOKEN-A, TOKEN-B"}, ["TOKEN-B"]),
+    # There may be fewer tokens than keys, or an empty or a missing entry.
+    ({"APIKey": f"OTHER-KEY, {PASTED}", "InstToken": "TOKEN-A"}, []),
+    ({"APIKey": PASTED, "InstToken": ""}, []),
+    ({"APIKey": PASTED}, []),
+    ({}, []),
+    # Another key's token is not for the key that was pasted.
+    ({"APIKey": "OTHER-KEY", "InstToken": "TOKEN-A"}, []),
+])
+def test_a_configured_key_keeps_its_institutional_token(
+        pyb_home, tmp_path, authentication, tokens):
+    import scopusflow.app as app
+
+    _write_configuration(pyb_home, tmp_path, **authentication)
+    before = pyb_home["config_file"].read_text(encoding="utf-8")
+    app._init_key(PASTED)
+    assert pyb_home["startup"].get_keys() == [PASTED]
+    assert pyb_home["startup"].get_insttokens() == tokens
+    assert pyb_home["config_file"].read_text(encoding="utf-8") == before
+
+
 def test_app_parse_progress_reads_latest_valid_marker():
     lines = ["Cell 1/8: fetching x (2018)", "Cell 2/8: fetching x (2019)"]
     assert app_parse_progress(lines) == {"done": 2, "total": 8}
@@ -752,6 +873,47 @@ def test_the_notice_after_a_harvest_says_when_it_may_be_incomplete():
     records.attrs.update(stopped_early=True, cells_planned=5, cells_run=2)
     assert app_fetch_notice(records, warned=[shortfall]) == (
         "Stopped after 2 of 5 cells.", "warning")
+
+
+def _harvest_with_totals(*cells):
+    """Two records with the accounting ``fetch_plan`` attaches, from
+    ``(n_records, reported_total)`` pairs."""
+    records = pd.DataFrame({"title": ["a", "b"]})
+    records.attrs["cell_totals"] = [
+        {"cell": i, "date": None, "n_records": n, "reported_total": total}
+        for i, (n, total) in enumerate(cells, start=1)]
+    return records
+
+
+def test_a_harvest_short_of_its_totals_is_noted_as_the_r_app_notes_it():
+    # The sentences are the ones the R twin's app gives for the same counts.
+    records = _harvest_with_totals((5000, 6000), (12, 12))
+    shortfall = ("1 of 2 cells holds fewer records than the Scopus API reports for "
+                 "it (5,000 of 6,000).")
+    assert app_incomplete_note(records) == (
+        f"The harvest may be incomplete. {shortfall} The figure by year counts the "
+        "records retrieved, not publications per year.")
+    # A harvest resumed from checkpoints raises no warning, and its totals still
+    # tell.
+    assert app_fetch_notice(records) == (
+        f"Retrieved 2 records, but the harvest may be incomplete. {shortfall}", "warning")
+    both = _harvest_with_totals((5000, 6000), (5000, 7000))
+    assert ("2 of 2 cells hold fewer records than the Scopus API reports for them "
+            "(10,000 of 13,000).") in app_incomplete_note(both)
+
+
+def test_a_whole_harvest_and_an_unknown_total_are_not_called_incomplete():
+    import scopusflow as sf
+
+    for records in (_harvest_with_totals((15, 15), (15, 15)),
+                    # pybliometrics gave no total for the first cell.
+                    _harvest_with_totals((15, None), (15, 15)),
+                    _harvest_with_totals()):
+        assert app_incomplete_note(records) is None
+        assert app_fetch_notice(records) == ("Retrieved 2 records.", "positive")
+    # The bundled corpus records no totals at all.
+    assert app_incomplete_note(sf.example_records()) is None
+    assert app_incomplete_note(None) is None
 
 
 def test_the_harvest_streams_its_warnings_into_the_live_terminal(tmp_path):
@@ -815,6 +977,48 @@ def test_the_harvest_streams_its_warnings_into_the_live_terminal(tmp_path):
     assert not any("deprecated" in line for line in drained)
     # The warning machinery is left as it was found.
     assert warnings.showwarning is shown_before
+
+
+def _stand_in_search(monkeypatch, total, found=1):
+    """Put a pybliometrics in place whose every search finds ``found`` records
+    and reports ``total``."""
+    scopus = types.ModuleType("pybliometrics.scopus")
+
+    class ScopusSearch:
+        def __init__(self, query, **kwargs):
+            self.results = [{
+                "eid": f"2-s2.0-8500000000{i}", "doi": f"10.1/{i}", "title": "A study",
+                "author_names": "Smith J.", "coverDate": "2019-05-01",
+                "publicationName": "Journal", "citedby_count": "3",
+            } for i in range(found)]
+
+        def get_results_size(self):
+            return total
+
+    scopus.ScopusSearch = ScopusSearch
+    pybliometrics = types.ModuleType("pybliometrics")
+    pybliometrics.scopus = scopus
+    monkeypatch.setitem(sys.modules, "pybliometrics", pybliometrics)
+    monkeypatch.setitem(sys.modules, "pybliometrics.scopus", scopus)
+
+
+def test_a_warning_that_leaves_no_records_missing_does_not_mark_the_harvest(
+        monkeypatch, tmp_path, caplog):
+    # A checkpoint that cannot be read back costs a request and no record, but
+    # any warning of the package's own used to end the harvest in 'may be
+    # incomplete'.
+    import scopusflow as sf
+    import scopusflow.app as app
+
+    _stand_in_search(monkeypatch, total=1)
+    (tmp_path / "cell-001.csv").write_bytes(b"\xff\xfe not a checkpoint")
+    plan = sf.SearchPlan("graphene", years=[2019], partition="year")
+    with caplog.at_level(logging.INFO, logger="scopusflow"):
+        records, warned = app._fetch_worker(plan, str(tmp_path), lambda: False)
+    # The live terminal still shows the warning.
+    assert "could not be read back" in caplog.text
+    assert warned == []
+    assert app_fetch_notice(records, warned) == ("Retrieved 1 records.", "positive")
 
 
 # ---- The page, built in this process --------------------------------------
@@ -1006,6 +1210,248 @@ def test_a_figure_that_cannot_be_drawn_leaves_the_records_and_the_exports(monkey
     assert not any("did not complete" in m for m in notices)
 
 
+def test_a_short_harvest_leaves_a_note_above_its_records(monkeypatch):
+    # The notice at the end of a harvest soon goes, and the record count and the
+    # figure by year stayed with nothing beside them to say they were partial.
+    pytest.importorskip("nicegui")
+    pytest.importorskip("matplotlib")
+    import asyncio
+
+    from nicegui import core, run, ui
+
+    import scopusflow as sf
+    import scopusflow.app as app
+
+    held = []
+
+    async def harvested(function, *args, **kwargs):
+        records = sf.example_records().head(held[-1])
+        records.attrs["cell_totals"] = [
+            {"cell": 1, "date": None, "n_records": held[-1], "reported_total": 500}]
+        return records, []
+
+    monkeypatch.setattr(run, "io_bound", harvested)
+    monkeypatch.setattr(app, "_init_key", lambda key: None)
+    client, elements = _build_page(monkeypatch)
+    notices = []
+    monkeypatch.setattr(ui, "notify",
+                        lambda message, **kwargs: notices.append((message, kwargs)))
+    next(e for e in _of_type(elements, "Switch")
+         if e.text == "Demo mode (no key needed)").value = False
+    next(e for e in _of_type(elements, "Input")
+         if e._props.get("label") == "Scopus API key").value = "a-key"
+    fetch = next(e for e in _of_type(elements, "Button") if e.text == "Fetch records")
+
+    async def harvest():
+        monkeypatch.setattr(core, "loop", asyncio.get_running_loop())
+        built = set(client.elements)
+        _click(fetch)
+        await asyncio.sleep(1.0)
+        return [e.text for i, e in client.elements.items()
+                if i not in built and type(e).__name__ == "Label"]
+
+    # A cell that returned nothing of what the API reported is short as well.
+    for n in (5, 0):
+        held.append(n)
+        assert any(text.startswith("The harvest may be incomplete. 1 of 1 cell holds")
+                   for text in asyncio.run(harvest()))
+        message, options = notices.pop()
+        assert "but the harvest may be incomplete" in message
+        assert options["type"] == "warning"
+        assert options["close_button"] is True
+
+
+# ---- The page in NiceGUI's own simulation of a browser --------------------
+
+@contextlib.asynccontextmanager
+async def _simulated_tab(monkeypatch):
+    """Open the app's page as a browser tab would, in this process, and yield
+    NiceGUI's simulated user and the page's client. Leaving the context stops
+    the app. No server is started."""
+    simulation = pytest.importorskip("nicegui.testing.user_simulation")
+    from nicegui import Client, ui
+
+    import scopusflow.app as app
+
+    modules = dict(sys.modules)
+    try:
+        async with simulation.user_simulation(lambda: None) as user:
+            monkeypatch.setattr(ui, "run", lambda *args, **kwargs: None)
+            app.launch(show=False)
+            client = await user.open("/")
+            if not getattr(client, "_socket_to_document_id", None):
+                pytest.skip("this NiceGUI keeps a client's connections elsewhere")
+            # What a closed tab is given to come back, kept short for the test.
+            client.page.reconnect_timeout = 0.3
+            yield user, client
+    finally:
+        # The simulation forgets every module that defines a page, and a page
+        # left behind would stand in for the one _build_page() needs.
+        sys.modules.update(modules)
+        for page in list(Client.instances.values()):
+            page.delete()
+
+
+def _drop_connection(client):
+    """Drop the tab's connection and return what it needs to come back."""
+    socket, document = next(iter(client._socket_to_document_id.items()))
+    client.handle_disconnect(socket)
+    return {"client_id": client.id, "tab_id": client._pinned_tab_id, "document_id": document}
+
+
+class _HeldHarvest:
+    """A live harvest of three year-cells whose third search waits to be let
+    go, so a test can act while a cell is in flight. ``sessions`` is the folder
+    that holds a folder of checkpoints per session."""
+
+    def __init__(self, monkeypatch, sessions):
+        self.sessions = sessions
+        self._reached, self._go = threading.Event(), threading.Event()
+        _stand_in_search(monkeypatch, total=1)
+        scopus = sys.modules["pybliometrics.scopus"]
+        search, sent = scopus.ScopusSearch, []
+
+        def held_search(query, **kwargs):
+            sent.append(query)
+            if len(sent) == 3:
+                self._reached.set()
+                self._go.wait(20)
+            return search(query, **kwargs)
+
+        monkeypatch.setattr(scopus, "ScopusSearch", held_search)
+
+    async def start(self, client):
+        """Click Fetch records on the page and wait for the third search."""
+        elements = list(client.elements.values())
+        next(e for e in _of_type(elements, "Switch")
+             if e.text == "Demo mode (no key needed)").value = False
+        next(e for e in _of_type(elements, "Input")
+             if e._props.get("label") == "Scopus API key").value = "a-key"
+        _of_type(elements, "Range")[0].value = {"min": 2017, "max": 2019}
+        _click(next(e for e in _of_type(elements, "Button") if e.text == "Fetch records"))
+        await _until(self._reached.is_set)
+        assert len(self.checkpoints()) == 2
+
+    def let_go(self):
+        self._go.set()
+
+    def checkpoints(self):
+        return [p for p in self.sessions.rglob("cell-*") if p.suffix != ".json"]
+
+
+async def _until(condition):
+    """Wait, for ten seconds at most, until ``condition()`` holds."""
+    for _ in range(100):
+        if condition():
+            return
+        await asyncio.sleep(0.1)
+    raise AssertionError("the page never got there")
+
+
+@pytest.fixture
+def held_harvest(monkeypatch, tmp_path):
+    pytest.importorskip("nicegui")
+    pytest.importorskip("matplotlib")
+    import tempfile
+
+    import scopusflow.app as app
+
+    monkeypatch.setattr(app, "_init_key", lambda key: None)
+    monkeypatch.setattr(app, "_OPEN_SESSIONS", set(), raising=False)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    harvest = _HeldHarvest(monkeypatch, tmp_path / "scopusflow-app")
+    yield harvest
+    harvest.let_go()
+
+
+def test_a_dropped_connection_leaves_the_harvest_and_its_checkpoints(
+        monkeypatch, held_harvest):
+    # NiceGUI 3 and later call a client's disconnect handlers whenever its
+    # connection drops, so a tab that came straight back had lost its harvest
+    # and the checkpoints that would have resumed it.
+    async def drop_and_return():
+        from nicegui.nicegui import _on_handshake
+
+        async with _simulated_tab(monkeypatch) as (user, client):
+            await held_harvest.start(client)
+            await _on_handshake("test-second-socket", _drop_connection(client))
+            assert len(held_harvest.checkpoints()) == 2
+            held_harvest.let_go()
+            await _until(lambda: user.notify.messages)
+            return user.notify.messages, len(held_harvest.checkpoints())
+
+    assert asyncio.run(drop_and_return()) == (["Retrieved 3 records."], 3)
+
+
+def test_closing_the_tab_stops_the_harvest_and_removes_its_checkpoints(
+        monkeypatch, held_harvest):
+    import scopusflow.app as app
+
+    failures = []
+
+    async def close_the_tab():
+        from nicegui import app as nicegui_app
+
+        async with _simulated_tab(monkeypatch) as (user, client):
+            nicegui_app.on_exception(failures.append)
+            await held_harvest.start(client)
+            folder = held_harvest.checkpoints()[0].parent
+            _drop_connection(client)
+            await _until(lambda: client.is_deleted)
+            assert list(held_harvest.sessions.iterdir()) == []
+            # The cell in flight writes its checkpoint while the folder is being
+            # removed, which leaves the folder in place.
+            folder.mkdir(parents=True)
+            held_harvest.let_go()
+            await _until(lambda: list(held_harvest.sessions.iterdir()) == [])
+            await asyncio.sleep(0.2)
+
+    asyncio.run(close_the_tab())
+    # A harvest that ends after its page has gone reports nothing on it.
+    assert failures == []
+    assert app._OPEN_SESSIONS == set()
+
+
+@pytest.mark.filterwarnings("ignore:The checkpoint for cell 3 could not be written")
+def test_stopping_the_app_with_a_tab_open_removes_its_checkpoints(
+        monkeypatch, held_harvest):
+    # A page is deleted only once its tab has stayed away for a while, which a
+    # stopping app does not wait for, so its shutdown closes the open sessions.
+    async def stop_the_app():
+        async with _simulated_tab(monkeypatch) as (user, client):
+            await held_harvest.start(client)
+        assert list(held_harvest.sessions.iterdir()) == []
+        # The cell in flight ends on a thread of its own, with nowhere to write.
+        held_harvest.let_go()
+        await asyncio.sleep(0.5)
+        assert list(held_harvest.sessions.iterdir()) == []
+
+    asyncio.run(stop_the_app())
+
+
+def test_the_session_ends_with_its_page_under_nicegui_2_as_well(monkeypatch, tmp_path):
+    # NiceGUI 2 has no on_delete, and calls on_disconnect only once the tab has
+    # stayed away for the reconnect timeout.
+    pytest.importorskip("nicegui")
+    import tempfile
+
+    from nicegui import Client
+
+    import scopusflow.app as app
+
+    monkeypatch.setattr(app, "_OPEN_SESSIONS", set())
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    if hasattr(Client, "on_delete"):
+        monkeypatch.delattr(Client, "on_delete")
+    ended = []
+    monkeypatch.setattr(Client, "on_disconnect", lambda self, handler: ended.append(handler))
+    _build_page(monkeypatch)
+    assert len(ended) == 1
+    assert app._OPEN_SESSIONS == set(ended)
+    ended[0]()
+    assert app._OPEN_SESSIONS == set()
+
+
 def test_a_size_note_goes_when_the_plan_changes(monkeypatch):
     # The note answered for the plan that was checked, and stayed on screen when
     # the plan changed, as though it priced the new one.
@@ -1031,6 +1477,48 @@ def test_a_size_note_goes_when_the_plan_changes(monkeypatch):
     asyncio.run(check_plan())
     _of_type(elements, "Range")[0].value = {"min": 2018, "max": 2020}
     assert size.text == ""
+
+
+def test_a_count_for_a_plan_that_has_changed_is_not_shown(monkeypatch):
+    # A live count takes a second or two, and its answer was written beside
+    # whatever plan was on screen by then.
+    pytest.importorskip("nicegui")
+    from nicegui import core, run
+
+    import scopusflow.app as app
+
+    monkeypatch.setattr(app, "_init_key", lambda key: None)
+    _, elements = _build_page(monkeypatch)
+    switches = {e.text: e for e in _of_type(elements, "Switch")}
+    inputs = {e._props.get("label"): e for e in _of_type(elements, "Input")}
+    check = next(e for e in _of_type(elements, "Button") if e.text == "Check plan")
+    size = next(e for e in _of_type(elements, "Label") if "text-grey-8" in e.classes)
+    demo = switches["Demo mode (no key needed)"]
+    demo.value = False
+    inputs["Scopus API key"].value = "a-key"
+    changes = [
+        lambda: None,
+        lambda: setattr(inputs["Search terms"], "value", "perovskite"),
+        lambda: setattr(demo, "value", True),
+    ]
+    shown = []
+
+    async def check_plan(change):
+        monkeypatch.setattr(core, "loop", asyncio.get_running_loop())
+
+        async def counted(function, *args, **kwargs):
+            change()
+            return 54
+
+        monkeypatch.setattr(run, "io_bound", counted)
+        _click(check)
+        await asyncio.sleep(0.2)
+        shown.append(size.text)
+
+    for change in changes:
+        asyncio.run(check_plan(change))
+    assert shown[0].startswith("This query matches 54 records")
+    assert shown[1:] == ["", ""]
 
 
 def test_the_year_range_goes_with_the_partition_toggle(monkeypatch):

@@ -136,9 +136,9 @@ def compare_topics(reference_query: str, comparison_terms, years: Sequence[int],
     terms = [str(t).strip() for t in comparison_terms]
     if not terms or any(not t for t in terms):
         raise ValueError("comparison_terms must be a non-empty list of non-empty terms.")
-    if years is None or not list(years):
+    ys = sorted(set(_check_years(years) or []))
+    if not ys:
         raise ValueError("years must be a non-empty sequence.")
-    ys = sorted(set(_check_years(years)))
     # Every query is checked offline before the first request, so a bad term
     # cannot fail the comparison after the reference counts have been paid for.
     _check_query(str(reference_query).strip(), field)

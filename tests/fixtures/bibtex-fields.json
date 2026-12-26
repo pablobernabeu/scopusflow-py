@@ -1,0 +1,25 @@
+{
+  "about": "Shared byte for byte by the R and Python suites of scopusflow. titles pairs a title with the BibTeX title field both twins write. A pair of braces is escaped as \\{ and \\}. An unpaired one is written as a LaTeX command, because BibTeX counts a brace whatever precedes it and an unpaired one breaks the entry. dois pairs a DOI with the doi field, which biblatex prints literally, so nothing in it is escaped but a brace, in percent-encoding. keys gives the first authors of an export of records without a year and the citation keys of the entries, which must all differ.",
+  "titles": [
+    {"title": "On the notation {x in sets", "bibtex": "On the notation \\textbraceleft{}x in sets"},
+    {"title": "On the notation x} in sets", "bibtex": "On the notation x\\textbraceright{} in sets"},
+    {"title": "On } and { in sets", "bibtex": "On \\textbraceright{} and \\textbraceleft{} in sets"},
+    {"title": "A {DNA} study", "bibtex": "A {{\\{DNA\\}}} study"},
+    {"title": "The set {x, y} in DNA", "bibtex": "The set \\{x, y\\} in {DNA}"},
+    {"title": "Reads of {DNA in mRNA", "bibtex": "Reads of {{\\textbraceleft{}DNA}} in {mRNA}"},
+    {"title": "A \\{x case", "bibtex": "A \\textbackslash{}\\textbraceleft{}x case"}
+  ],
+  "dois": [
+    {"doi": "10.1007/978-3-319-10470-6_1", "bibtex": "10.1007/978-3-319-10470-6_1"},
+    {"doi": "10.1002/(SICI)1097-4571(199806)49:8<693::AID-ASI4>3.0.CO;2-O", "bibtex": "10.1002/(SICI)1097-4571(199806)49:8<693::AID-ASI4>3.0.CO;2-O"},
+    {"doi": "10.5555/a#b&c%d", "bibtex": "10.5555/a#b&c%d"},
+    {"doi": "10.5555/a{b", "bibtex": "10.5555/a%7Bb"}
+  ],
+  "keys": [
+    {"authors": ["Smith J.", "Smith K.", "Smitha K."], "keys": ["smith", "smithb", "smitha"]},
+    {"authors": ["Smitha K.", "Smith J.", "Smith K."], "keys": ["smitha", "smith", "smithb"]},
+    {"authors": ["Smith J.", "Smith K.", "Smith L.", "Smitha K."], "keys": ["smith", "smithc", "smithb", "smitha"]},
+    {"authors": ["Smith J.", "Smith K.", "Smith L."], "keys": ["smith", "smitha", "smithb"]},
+    {"authors": ["Smith J.", "Smith K.", "Smitha K.", "Smitha L.", "Smithb L."], "keys": ["smith", "smithc", "smitha", "smithaa", "smithb"]}
+  ]
+}

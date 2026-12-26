@@ -1,0 +1,352 @@
+{
+  "about": "Shared byte for byte by the R and Python suites of scopusflow. Each case is one search-results object as the Scopus Search API can send it for a search that one page answers, with the records both twins return from it and the total they report. The total is null where the reply gives none. The R twin then returns the records with an unknown total, and pybliometrics reads the reply as a search that matched nothing, so the Python twin returns no records and a total of 0. Nothing in it came from Scopus, and its DOIs sit on the reserved 10.5555 prefix, which never resolves. pybliometrics reads the cover date both as text and in a list, and Elsevier's JSON can send a one-item array as the item itself.",
+  "cases": [
+    {
+      "name": "entries in a list",
+      "reply": {
+        "opensearch:totalResults": "2",
+        "opensearch:startIndex": "0",
+        "opensearch:itemsPerPage": "25",
+        "entry": [
+          {
+            "@_fa": "true",
+            "dc:identifier": "SCOPUS_ID:85000000301",
+            "eid": "2-s2.0-85000000301",
+            "dc:title": "Reply 1",
+            "dc:creator": "Okafor C.",
+            "prism:publicationName": "Journal of Mocking",
+            "prism:coverDate": "2016-05-01",
+            "prism:doi": "10.5555/sf.reply.0001",
+            "citedby-count": "4",
+            "openaccess": "0"
+          },
+          {
+            "@_fa": "true",
+            "dc:identifier": "SCOPUS_ID:85000000302",
+            "eid": "2-s2.0-85000000302",
+            "dc:title": "Reply 2",
+            "dc:creator": "Okafor C.",
+            "prism:publicationName": "Journal of Mocking",
+            "prism:coverDate": "2016-05-01",
+            "prism:doi": "10.5555/sf.reply.0002",
+            "citedby-count": "4",
+            "openaccess": "0"
+          }
+        ]
+      },
+      "total": 2,
+      "expected": [
+        {
+          "scopus_id": "85000000301",
+          "doi": "10.5555/sf.reply.0001",
+          "year": 2016,
+          "date": "2016-05-01",
+          "citations": 4
+        },
+        {
+          "scopus_id": "85000000302",
+          "doi": "10.5555/sf.reply.0002",
+          "year": 2016,
+          "date": "2016-05-01",
+          "citations": 4
+        }
+      ]
+    },
+    {
+      "name": "a cover date in a list",
+      "reply": {
+        "opensearch:totalResults": "1",
+        "opensearch:startIndex": "0",
+        "opensearch:itemsPerPage": "25",
+        "entry": [
+          {
+            "@_fa": "true",
+            "dc:identifier": "SCOPUS_ID:85000000301",
+            "eid": "2-s2.0-85000000301",
+            "dc:title": "Reply 1",
+            "dc:creator": "Okafor C.",
+            "prism:publicationName": "Journal of Mocking",
+            "prism:coverDate": [
+              {
+                "@_fa": "true",
+                "$": "2016-05-01"
+              }
+            ],
+            "prism:doi": "10.5555/sf.reply.0001",
+            "citedby-count": "4",
+            "openaccess": "0"
+          }
+        ]
+      },
+      "total": 1,
+      "expected": [
+        {
+          "scopus_id": "85000000301",
+          "doi": "10.5555/sf.reply.0001",
+          "year": 2016,
+          "date": "2016-05-01",
+          "citations": 4
+        }
+      ]
+    },
+    {
+      "name": "a cover date as a bare object",
+      "reply": {
+        "opensearch:totalResults": "1",
+        "opensearch:startIndex": "0",
+        "opensearch:itemsPerPage": "25",
+        "entry": [
+          {
+            "@_fa": "true",
+            "dc:identifier": "SCOPUS_ID:85000000301",
+            "eid": "2-s2.0-85000000301",
+            "dc:title": "Reply 1",
+            "dc:creator": "Okafor C.",
+            "prism:publicationName": "Journal of Mocking",
+            "prism:coverDate": {
+              "@_fa": "true",
+              "$": "2016-05-01"
+            },
+            "prism:doi": "10.5555/sf.reply.0001",
+            "citedby-count": "4",
+            "openaccess": "0"
+          }
+        ]
+      },
+      "total": 1,
+      "expected": [
+        {
+          "scopus_id": "85000000301",
+          "doi": "10.5555/sf.reply.0001",
+          "year": 2016,
+          "date": "2016-05-01",
+          "citations": 4
+        }
+      ]
+    },
+    {
+      "name": "a lone entry sent bare",
+      "reply": {
+        "opensearch:totalResults": "1",
+        "opensearch:startIndex": "0",
+        "opensearch:itemsPerPage": "25",
+        "entry": {
+          "@_fa": "true",
+          "dc:identifier": "SCOPUS_ID:85000000301",
+          "eid": "2-s2.0-85000000301",
+          "dc:title": "Reply 1",
+          "dc:creator": "Okafor C.",
+          "prism:publicationName": "Journal of Mocking",
+          "prism:coverDate": "2016-05-01",
+          "prism:doi": "10.5555/sf.reply.0001",
+          "citedby-count": "4",
+          "openaccess": "0"
+        }
+      },
+      "total": 1,
+      "expected": [
+        {
+          "scopus_id": "85000000301",
+          "doi": "10.5555/sf.reply.0001",
+          "year": 2016,
+          "date": "2016-05-01",
+          "citations": 4
+        }
+      ]
+    },
+    {
+      "name": "a citation count that is null",
+      "reply": {
+        "opensearch:totalResults": "2",
+        "opensearch:startIndex": "0",
+        "opensearch:itemsPerPage": "25",
+        "entry": [
+          {
+            "@_fa": "true",
+            "dc:identifier": "SCOPUS_ID:85000000301",
+            "eid": "2-s2.0-85000000301",
+            "dc:title": "Reply 1",
+            "dc:creator": "Okafor C.",
+            "prism:publicationName": "Journal of Mocking",
+            "prism:coverDate": "2016-05-01",
+            "prism:doi": "10.5555/sf.reply.0001",
+            "citedby-count": "4",
+            "openaccess": "0"
+          },
+          {
+            "@_fa": "true",
+            "dc:identifier": "SCOPUS_ID:85000000302",
+            "eid": "2-s2.0-85000000302",
+            "dc:title": "Reply 2",
+            "dc:creator": "Okafor C.",
+            "prism:publicationName": "Journal of Mocking",
+            "prism:coverDate": "2016-05-01",
+            "prism:doi": "10.5555/sf.reply.0002",
+            "citedby-count": null,
+            "openaccess": "0"
+          }
+        ]
+      },
+      "total": 2,
+      "expected": [
+        {
+          "scopus_id": "85000000301",
+          "doi": "10.5555/sf.reply.0001",
+          "year": 2016,
+          "date": "2016-05-01",
+          "citations": 4
+        },
+        {
+          "scopus_id": "85000000302",
+          "doi": "10.5555/sf.reply.0002",
+          "year": 2016,
+          "date": "2016-05-01",
+          "citations": null
+        }
+      ]
+    },
+    {
+      "name": "the entry of an empty page",
+      "reply": {
+        "opensearch:totalResults": "0",
+        "opensearch:startIndex": "0",
+        "opensearch:itemsPerPage": "25",
+        "entry": [
+          {
+            "@_fa": "true",
+            "error": "Result set was empty"
+          }
+        ]
+      },
+      "total": 0,
+      "expected": []
+    },
+    {
+      "name": "no entry element",
+      "reply": {
+        "opensearch:totalResults": "0",
+        "opensearch:startIndex": "0",
+        "opensearch:itemsPerPage": "25",
+        "link": []
+      },
+      "total": 0,
+      "expected": []
+    },
+    {
+      "name": "no total",
+      "reply": {
+        "opensearch:startIndex": "0",
+        "opensearch:itemsPerPage": "25",
+        "entry": [
+          {
+            "@_fa": "true",
+            "dc:identifier": "SCOPUS_ID:85000000301",
+            "eid": "2-s2.0-85000000301",
+            "dc:title": "Reply 1",
+            "dc:creator": "Okafor C.",
+            "prism:publicationName": "Journal of Mocking",
+            "prism:coverDate": "2016-05-01",
+            "prism:doi": "10.5555/sf.reply.0001",
+            "citedby-count": "4",
+            "openaccess": "0"
+          },
+          {
+            "@_fa": "true",
+            "dc:identifier": "SCOPUS_ID:85000000302",
+            "eid": "2-s2.0-85000000302",
+            "dc:title": "Reply 2",
+            "dc:creator": "Okafor C.",
+            "prism:publicationName": "Journal of Mocking",
+            "prism:coverDate": "2016-05-01",
+            "prism:doi": "10.5555/sf.reply.0002",
+            "citedby-count": "4",
+            "openaccess": "0"
+          }
+        ]
+      },
+      "total": null,
+      "expected": [
+        {
+          "scopus_id": "85000000301",
+          "doi": "10.5555/sf.reply.0001",
+          "year": 2016,
+          "date": "2016-05-01",
+          "citations": 4
+        },
+        {
+          "scopus_id": "85000000302",
+          "doi": "10.5555/sf.reply.0002",
+          "year": 2016,
+          "date": "2016-05-01",
+          "citations": 4
+        }
+      ]
+    },
+    {
+      "name": "a null total",
+      "reply": {
+        "opensearch:totalResults": null,
+        "opensearch:startIndex": "0",
+        "opensearch:itemsPerPage": "25",
+        "entry": [
+          {
+            "@_fa": "true",
+            "dc:identifier": "SCOPUS_ID:85000000301",
+            "eid": "2-s2.0-85000000301",
+            "dc:title": "Reply 1",
+            "dc:creator": "Okafor C.",
+            "prism:publicationName": "Journal of Mocking",
+            "prism:coverDate": "2016-05-01",
+            "prism:doi": "10.5555/sf.reply.0001",
+            "citedby-count": "4",
+            "openaccess": "0"
+          },
+          {
+            "@_fa": "true",
+            "dc:identifier": "SCOPUS_ID:85000000302",
+            "eid": "2-s2.0-85000000302",
+            "dc:title": "Reply 2",
+            "dc:creator": "Okafor C.",
+            "prism:publicationName": "Journal of Mocking",
+            "prism:coverDate": "2016-05-01",
+            "prism:doi": "10.5555/sf.reply.0002",
+            "citedby-count": "4",
+            "openaccess": "0"
+          }
+        ]
+      },
+      "total": null,
+      "expected": [
+        {
+          "scopus_id": "85000000301",
+          "doi": "10.5555/sf.reply.0001",
+          "year": 2016,
+          "date": "2016-05-01",
+          "citations": 4
+        },
+        {
+          "scopus_id": "85000000302",
+          "doi": "10.5555/sf.reply.0002",
+          "year": 2016,
+          "date": "2016-05-01",
+          "citations": 4
+        }
+      ]
+    },
+    {
+      "name": "an empty page and no total",
+      "reply": {
+        "opensearch:startIndex": "0",
+        "opensearch:itemsPerPage": "25",
+        "entry": [
+          {
+            "@_fa": "true",
+            "error": "Result set was empty"
+          }
+        ]
+      },
+      "total": null,
+      "expected": []
+    }
+  ]
+}

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import numbers
 import os
 import time
@@ -29,7 +30,15 @@ from pathlib import Path
 import pandas as pd
 
 from ._provenance import as_datetime, iso_utc
-from ._pyb import UNDATED, cache_hit_time, cached_cell_warning, may_use_cache, require_init
+from ._pyb import (
+    UNDATED,
+    UNREADABLE,
+    cache_hit_time,
+    cached_cell_warning,
+    may_use_cache,
+    read_results,
+    require_init,
+)
 from .plan import SearchPlan
 from .query import _and_clause
 from .records import (
@@ -37,7 +46,7 @@ from .records import (
     RECORD_COLUMNS,
     _check_fields,
     _join_authors,
-    _record_columns,
+    _typed_whole_numbers,
     to_records,
 )
 
@@ -82,15 +91,18 @@ def _as_whole_numbers(frame: pd.DataFrame) -> pd.DataFrame:
 
 
 def _read_csv_records(path) -> pd.DataFrame:
-    """Read a record table from CSV with the record schema imposed.
+    """Read a CSV checkpoint with the record schema imposed.
 
     The text columns are named here and never inferred, and pandas ignores a
     dtype naming a column the file does not have, so a table written before
     ``authkeywords`` or the extended columns existed reads back as well.
-    Checkpoints and :func:`scopusflow.io.read_records` both read CSV through
-    this.
+
+    Only an empty field is missing, which is how a checkpoint is written.
+    pandas would also read ``"NA"``, ``"null"``, ``"None"`` and ``"n/a"`` as
+    missing, any of which can be a title or an issue as Scopus gives it.
     """
-    frame = pd.read_csv(path, dtype=dict.fromkeys(_CHECKPOINT_TEXT, "string"))
+    frame = pd.read_csv(path, dtype=dict.fromkeys(_CHECKPOINT_TEXT, "string"),
+                        keep_default_na=False, na_values=[""])
     return _as_whole_numbers(frame)
 
 
@@ -129,7 +141,8 @@ def _read_checkpoint(path: Path) -> pd.DataFrame | None:
 
     A CSV is read with the record schema imposed, never inferred (see
     :func:`_read_csv_records`), so a resumed cell carries the same identifiers
-    it was written with.
+    it was written with. Only an empty field is missing there, since this
+    package alone writes checkpoints, so a title that reads "NA" is kept.
 
     A damaged checkpoint must not stop every later resume. Fetching one cell
     again costs quota, whereas an unreadable file that the caller has to find
@@ -310,6 +323,40 @@ _LEGACY_PAGING = "cursor"
 #: written by the same plan and its warning says so.
 _IDENTITY = ("query", "view", "page_size")
 
+#: The ``ScopusSearch`` arguments that leave the search as it is: they shape how
+#: pybliometrics runs it and reads the reply.
+_RUN_ARGUMENTS = frozenset({
+    "refresh", "verbose", "download", "unescape", "integrity_fields", "integrity_action",
+})
+
+#: The request parameters that hold a credential, in lower case. They are never
+#: recorded.
+_CREDENTIALS = frozenset({"apikey", "insttoken", "access_token"})
+
+
+def _json_value(value):
+    """``value`` in a form ``json.dumps`` writes and reads back equal."""
+    if hasattr(value, "tolist"):  # a NumPy scalar or array, or a pandas Series
+        value = value.tolist()
+    if isinstance(value, (list, tuple)):
+        return [_json_value(v) for v in value]
+    # JSON has no NaN or infinity, so each goes in as text, as it would be sent.
+    if isinstance(value, (str, int)) or (isinstance(value, float) and math.isfinite(value)):
+        return value
+    return str(value)
+
+
+def _request_arguments(kwargs: dict) -> dict:
+    """The arguments in ``kwargs`` that change what the search asks for, such as
+    ``subj`` or ``date``, in a form JSON can hold. One given as ``None`` is not
+    sent, so it is left out."""
+    return {
+        name: _json_value(value)
+        for name, value in sorted(kwargs.items())
+        if value is not None and name not in _RUN_ARGUMENTS
+        and name.lower() not in _CREDENTIALS
+    }
+
 
 def _resolve_cursor(cursor, kwargs: dict) -> bool:
     """Whether a harvest pages by cursor, from ``cursor`` and any
@@ -350,6 +397,16 @@ def _offset_refusal(cell, error: Exception) -> str:
     )
 
 
+def _unreadable_reply(cell, query: str, error: Exception) -> str:
+    """The message for a cell whose reply pybliometrics could not read. Its own
+    error names neither the cell nor the query."""
+    limit = cell.date if cell.date else "no year limit"
+    return (
+        f"The reply to cell {cell.cell} ({limit}), {query!r}, could not be read. "
+        f"pybliometrics reported {type(error).__name__}: {error}"
+    )
+
+
 #: What :func:`_read_manifest` returns for a manifest it cannot use.
 _UNREADABLE = object()
 
@@ -379,6 +436,21 @@ def _manifest_mismatch(manifest: dict, identity: dict) -> str | None:
     for key in _IDENTITY:
         if manifest.get(key) != identity[key]:
             return f"{key} {manifest.get(key)!r}, not {identity[key]!r}"
+    return None
+
+
+def _request_mismatch(manifest: dict | None, asked: dict) -> str | None:
+    """How the request arguments a checkpoint was fetched with differ from those
+    ``asked`` for, or ``None`` when they are the same. A manifest that names
+    none, and a checkpoint without a manifest, count as fetched with none."""
+    recorded = (manifest or {}).get("request")
+    if not isinstance(recorded, dict):
+        recorded = {}
+    for name in sorted({*recorded, *asked}):
+        if recorded.get(name) != asked.get(name):
+            was = f"{name} {recorded[name]!r}" if name in recorded else f"no {name} recorded"
+            wanted = f"{name} {asked[name]!r}" if name in asked else f"no {name}"
+            return f"{was}, where this harvest has {wanted}"
     return None
 
 
@@ -428,6 +500,31 @@ def _manifest_stamp(manifest: dict) -> datetime | None:
     return stamp
 
 
+def _shortfall_warning(cell: int, n: int, total: int, checkpoint: Path | None = None) -> str:
+    """The warning for a cell holding fewer records than the API reported,
+    worded as the R twin words it.
+
+    ``checkpoint`` is the file a resumed cell was served from. Such a cell is
+    served short, with this warning, and not fetched again unasked: the API's
+    total can stay above what the API returns, and a cell in that state would
+    spend its requests on every resume. The warning names the file to delete,
+    so one cell can be fetched again where ``resume=False`` would fetch them
+    all.
+    """
+    text = (
+        f"Cell {cell} retrieved {n} record(s), but the Scopus API reports {total} "
+        "for this query, so the harvest may be incomplete. Check the key's "
+        "remaining quota, and consider partitioning the plan by year so each cell "
+        "is smaller."
+    )
+    if checkpoint is not None:
+        text += (
+            f" The cell was served from the checkpoint {checkpoint}. Delete that "
+            "file to fetch the cell again."
+        )
+    return text
+
+
 def _legacy_empty_warning(cells: list[int], cache: Path) -> str:
     """The one warning a harvest gives for the manifest-less empty checkpoints
     it refetched."""
@@ -459,11 +556,12 @@ def fetch_plan(
     an interrupted or quota-limited run resumes without re-fetching finished
     cells. A ``cache_dir`` belongs to one plan. Checkpoints are keyed by
     cell number, and each is written with a manifest beside it,
-    ``cell-NNN.json``, recording the query as sent, the view, the page size
-    and the paging mode, with the cell's row count, reported total,
+    ``cell-NNN.json``, recording the query as sent, the view, the page size,
+    the paging mode and any argument that filters the search, such as ``subj``
+    (see below), with the cell's row count, reported total,
     retrieval time and scopusflow version. On resume, a checkpoint is served
-    only when its manifest's query, view, page size and paging match the
-    cell's, an empty checkpoint included. The query and view its rows record
+    only when its manifest's query, view, page size, paging and filters match
+    the cell's, an empty checkpoint included. The query and view its rows record
     must match as well, and it must hold as many rows as the manifest
     records, so a checkpoint replaced while its manifest was left in place
     is not served under the old manifest. One written by a different plan is
@@ -482,7 +580,12 @@ def fetch_plan(
     result without a checkpoint.
 
     ``resume`` (``True`` by default) serves a cell from its checkpoint in
-    ``cache_dir`` when that checkpoint answers the cell, as described above.
+    ``cache_dir`` when that checkpoint answers the cell, as described above. A
+    cell that came back short is served from its checkpoint as well, with the
+    warning it gave when it was fetched. It is not fetched again unasked, since
+    the API's total can stay above what the API returns, and each resume would
+    then spend the cell's requests again. The warning names the checkpoint to
+    delete to fetch that cell again.
     ``resume=False`` reads no checkpoint: every cell is fetched again, and
     the checkpoint and manifest of each cell fetched are overwritten.
     Without ``cache_dir``, ``resume`` has no effect. ``format`` selects the
@@ -539,13 +642,22 @@ def fetch_plan(
     cell reported a total, since a partial sum would understate the search while
     looking like a real figure. A cell resumed from a checkpoint reports the
     total its manifest recorded, and one resumed from a checkpoint without a
-    manifest reports none.
+    manifest reports none. pybliometrics reads a reply that gives no total as a
+    search that matched nothing, so such a cell holds no records and reports 0,
+    where the R twin keeps its records and reports ``NA``.
 
     Further keyword arguments go to pybliometrics' ``ScopusSearch`` for every
     cell, ``refresh`` among them (see below). ``subscriber`` is the exception:
     it is read as the paging choice, as described under ``cursor``. A ``count``
     among them replaces the plan's ``page_size`` as the number of records asked
-    for per request, and is the page size each manifest records.
+    for per request, and is the page size each manifest records. The arguments
+    that change what is asked for, ``count`` among them, are kept as a dict in
+    ``attrs["request_args"]``, which is left out when there are none. Those
+    that only shape the run (``refresh``, ``verbose``, ``download``,
+    ``unescape``, ``integrity_fields`` and ``integrity_action``) are not kept,
+    and neither is a key or token. A checkpoint fetched with other filters is
+    warned about and refetched. One written before manifests recorded the
+    filters counts as fetched without any.
 
     Every cell is fetched with ``refresh=True`` unless you pass ``refresh``
     yourself, so a run spends quota on each cell it does not resume from a
@@ -642,6 +754,12 @@ def fetch_plan(
     # __version__ is not bound until after that import returns.
     from . import __version__
 
+    # Taken before the page size joins kwargs below. A caller's own count is the
+    # page size each manifest records, so it is no part of the filters compared
+    # on resume.
+    request_args = _request_arguments(kwargs)
+    filters = {name: value for name, value in request_args.items() if name != "count"}
+
     cells = plan.cells()
     total = len(cells)
     frames: list[pd.DataFrame] = []
@@ -707,6 +825,8 @@ def fetch_plan(
                 mismatch = _rows_mismatch(cached, query, cell.view)
                 if mismatch is None and manifest is not None:
                     mismatch = _manifest_mismatch(manifest, identity)
+                if mismatch is None:
+                    mismatch = _request_mismatch(manifest, filters)
                 recorded = _LEGACY_PAGING if manifest is None else manifest.get("paging")
                 # Every version that writes manifests records the mode in
                 # them, so a manifest naming none is treated as another plan's.
@@ -767,13 +887,20 @@ def fetch_plan(
                     # are left out, never guessed.
                     provenance = manifest or {}
                     reported = provenance.get("reported_total")
+                    if not isinstance(reported, int) or isinstance(reported, bool):
+                        reported = None
                     version = provenance.get("scopusflow_version")
                     accounting.append({
                         "cell": cell.cell, "date": cell.date,
-                        "n_records": len(served),
-                        "reported_total": (reported if isinstance(reported, int)
-                                           and not isinstance(reported, bool) else None),
+                        "n_records": len(served), "reported_total": reported,
                     })
+                    if reported is not None and len(served) < reported:
+                        # As short on every resume as when it was fetched, so
+                        # it says so again.
+                        warnings.warn(
+                            _shortfall_warning(cell.cell, len(served), reported, existing),
+                            stacklevel=2,
+                        )
                     stamps.append(_manifest_stamp(provenance))
                     versions.append(version if isinstance(version, str) else None)
                     continue
@@ -792,7 +919,11 @@ def fetch_plan(
             search = ScopusSearch(query, view=cell.view, subscriber=cursor, **kwargs)
         except refusals as error:
             raise type(error)(_offset_refusal(cell, error)) from error
-        frame = to_records(search.results, query=query, view=cell.view, fields=fields)
+        try:
+            results = read_results(search)
+        except UNREADABLE as error:
+            raise type(error)(_unreadable_reply(cell, query, error)) from error
+        frame = to_records(results, query=query, view=cell.view, fields=fields)
 
         cached_at = cache_hit_time(search, t0) if check_cache else None
         if cached_at is None:
@@ -812,16 +943,10 @@ def fetch_plan(
                            "n_records": len(frame), "reported_total": cell_total})
         stamps.append(stamp)
         versions.append(__version__)
-        if cell_total is not None:
-            if len(frame) < cell_total:
-                warnings.warn(
-                    f"Cell {cell.cell} retrieved {len(frame)} record(s), but the "
-                    f"Scopus API reports {cell_total} for this query, so the "
-                    "harvest may be incomplete. Check the key's remaining quota, "
-                    "and consider partitioning the plan by year so each cell is "
-                    "smaller.",
-                    stacklevel=2,
-                )
+        if cell_total is not None and len(frame) < cell_total:
+            warnings.warn(
+                _shortfall_warning(cell.cell, len(frame), cell_total), stacklevel=2
+            )
 
         if cache is not None:
             # The order keeps a checkpoint from ever being paired with a
@@ -849,6 +974,7 @@ def fetch_plan(
                 written_manifest = {
                     "schema": _MANIFEST_SCHEMA,
                     **identity,
+                    **({"request": filters} if filters else {}),
                     "n_records": len(frame),
                     "reported_total": cell_total,
                     "retrieved_at": None if stamp is None else iso_utc(stamp),
@@ -878,9 +1004,16 @@ def fetch_plan(
         warnings.warn(_legacy_empty_warning(legacy_empty, cache), stacklevel=2)
 
     if not frames:
-        out = pd.DataFrame(columns=_record_columns(plan.view, fields))
+        out = to_records([], view=plan.view, fields=fields)
     else:
-        out = pd.concat(frames, ignore_index=True)
+        # An empty frame has no values to type its columns by, and pandas 3
+        # counts them all the same when it settles the dtypes of the whole, so
+        # a year without records would leave every year and count as object.
+        # The columns still come from every cell.
+        columns = list(dict.fromkeys(c for frame in frames for c in frame.columns))
+        filled = [frame for frame in frames if len(frame)] or frames[:1]
+        out = pd.concat(filled, ignore_index=True).reindex(columns=columns)
+        out = _typed_whole_numbers(out)
         out["entry_number"] = range(1, len(out) + 1)
         logger.info("Retrieved %d records.", len(out))
 
@@ -909,6 +1042,10 @@ def fetch_plan(
     # The view decides whether authors are first authors or author lists, so
     # top() can say what a tally by author counts, as the R twin does.
     out.attrs["view"] = plan.view
+    # The plan does not hold these, so without them the record of the search
+    # would leave out a filter it was run with.
+    if request_args:
+        out.attrs["request_args"] = request_args
     # Combined as the R twin combines its cells. The earliest time is kept,
     # since a set is only as fresh as its oldest cell, and so is the latest,
     # the last search, which PRISMA-S item 13 asks for. Every version that

@@ -40,6 +40,9 @@ _EXTENDED_SOURCES = {
     "pubmed_id": "pubmed_id",
 }
 
+#: The columns that hold whole numbers.
+_WHOLE_NUMBER_COLUMNS = ("year", "citations", "open_access")
+
 #: The values ``fields`` takes.
 _FIELDS = ("core", "extended")
 
@@ -100,6 +103,13 @@ def _citations(cited) -> int | pd._libs.missing.NAType:
     if _missing(cited) or cited == "":
         return pd.NA
     return int(cited)
+
+
+def _cover_date(date):
+    """The cover date as text. The Search API can send it as a list holding one
+    object with the date under ``"$"``, which pybliometrics reads. This reads
+    that object sent bare, the form Elsevier's JSON can give a one-item list."""
+    return date.get("$") if isinstance(date, dict) else date
 
 
 def _year(date) -> int | pd._libs.missing.NAType:
@@ -177,6 +187,23 @@ def _warn_first_author_only(records: pd.DataFrame) -> None:
     warnings.warn(_FIRST_AUTHOR_WARNING, stacklevel=3)
 
 
+def _typed_whole_numbers(frame: pd.DataFrame) -> pd.DataFrame:
+    """``frame`` with any whole-number column pandas left as ``object`` turned
+    into ``Int64``, its nullable integer.
+
+    One missing value, or no row at all, leaves such a column ``object``, and
+    ``describe()``, ``nlargest()`` and ``select_dtypes("number")`` then refuse
+    it or pass it over. A column pandas typed itself is left as it is.
+    """
+    for column in _WHOLE_NUMBER_COLUMNS:
+        if column in frame.columns and frame[column].dtype == object:
+            frame[column] = pd.array(
+                [pd.NA if _missing(value) else value for value in frame[column]],
+                dtype="Int64",
+            )
+    return frame
+
+
 def to_records(
     results, query: str | None = None, view: str | None = None, fields: str = "core"
 ) -> pd.DataFrame:
@@ -197,7 +224,8 @@ def to_records(
     source title), ``citations`` (the cited-by count, as a whole number) and
     ``query``. A field the record lacks is a missing value that ``pandas.isna``
     recognises (``None``, ``NA`` or ``NaN``, depending on the column's dtype),
-    and an empty ``results`` gives a zero-row frame with the same columns.
+    and an empty ``results`` gives a zero-row frame with the same columns. A
+    column of whole numbers with a missing value is pandas' nullable ``Int64``.
 
     What ``authors`` holds depends on the view. The Search API's
     ``dc:creator``, pybliometrics' ``creator``, is the first author alone under
@@ -286,7 +314,7 @@ def to_records(
     columns = _record_columns(view, fields)
     rows = []
     for i, r in enumerate(results or [], start=1):
-        date = _get(r, "coverDate")
+        date = _cover_date(_get(r, "coverDate"))
         row = {
             "entry_number": i,
             "scopus_id": _scopus_id(_get(r, "eid")),
@@ -309,7 +337,7 @@ def to_records(
             if add_keywords:
                 row["abstract"] = _get(r, "description")
         rows.append(row)
-    return pd.DataFrame(rows, columns=columns)
+    return _typed_whole_numbers(pd.DataFrame(rows, columns=columns))
 
 
 def _top_n(n) -> int:

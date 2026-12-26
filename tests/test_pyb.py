@@ -18,6 +18,7 @@ import time
 import warnings
 from configparser import ConfigParser
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 
@@ -45,6 +46,7 @@ class _CannedScopus:
         self.calls = 0
         self.total = 0
         self.entries = []
+        self.pages = None
 
     def serve(self, total, n_entries):
         self.total = total
@@ -56,11 +58,18 @@ class _CannedScopus:
             for i in range(1, n_entries + 1)
         ]
 
+    def serve_pages(self, total, *pages):
+        """Answer each request with the next of ``pages``, each the ``entry``
+        element of one reply."""
+        self.total = total
+        self.pages = iter(pages)
+
     def __call__(self, url, api, params=None, **kwds):
         self.calls += 1
+        entries = [dict(e) for e in self.entries] if self.pages is None else next(self.pages)
         return _Response({"search-results": {
             "opensearch:totalResults": str(self.total),
-            "entry": [dict(e) for e in self.entries],
+            "entry": entries,
             "cursor": {"@next": "next"},
         }})
 
@@ -146,6 +155,122 @@ def test_a_rerun_after_a_short_harvest_still_warns_of_the_shortfall(scopus_api, 
     assert later.attrs["total_results"] == 5
 
 
+def _entry(i, **changed):
+    """One Search API entry, with the fields in ``changed`` replaced, or left out
+    where the new value is ``...``."""
+    entry = {"eid": f"2-s2.0-8500000{i:04d}", "prism:doi": f"10.5555/entry.{i}",
+             "dc:title": f"Record {i}", "prism:coverDate": "2020-05-01",
+             "prism:publicationName": "Journal", "citedby-count": "7",
+             "openaccess": "1"}
+    entry.update({key.replace("_", "-"): value for key, value in changed.items()})
+    return {key: value for key, value in entry.items() if value is not ...}
+
+
+#: The entry the API sends in place of the records of an empty page.
+_EMPTY = {"@_fa": "true", "error": "Result set was empty"}
+
+
+@pytest.mark.parametrize("cursor", [True, False], ids=["cursor", "offset"])
+def test_an_empty_page_inside_a_cell_leaves_a_short_cell(scopus_api, tmp_path, cursor):
+    # What a truncated or refused download looks like from the inside. The
+    # empty page's own entry has no citation count, and pybliometrics' parser
+    # raised KeyError on it, so the records received were lost as well.
+    import scopusflow as sf
+
+    scopus_api.serve_pages(4, [_entry(1), _entry(2)], [_EMPTY])
+    plan = sf.SearchPlan("graphene", years=[2020], partition="year", page_size=2)
+    with pytest.warns(UserWarning, match=r"^Cell 1 retrieved 2 record\(s\), but the "
+                                         r"Scopus API reports 4 "):
+        out = sf.fetch_plan(plan, cache_dir=str(tmp_path / "harvest"), cursor=cursor)
+    assert list(out["doi"]) == ["10.5555/entry.1", "10.5555/entry.2"]
+    assert list(out["citations"]) == [7, 7]
+    # The checkpoint it leaves is as short, and says so again.
+    with pytest.warns(UserWarning, match="was served from the checkpoint"):
+        sf.fetch_plan(plan, cache_dir=str(tmp_path / "harvest"), cursor=cursor)
+    assert scopus_api.calls == 2
+
+
+@pytest.mark.parametrize("absent", [None, ..., ""], ids=["null", "left out", "blank"])
+def test_a_missing_count_costs_the_field_and_not_the_harvest(scopus_api, absent):
+    # pybliometrics reads both fields with int(), so one record without them
+    # stopped the harvest. A count that is not known is missing, never 0.
+    import pandas as pd
+
+    import scopusflow as sf
+
+    scopus_api.serve_pages(3, [
+        _entry(1), _entry(2, citedby_count=absent, openaccess=absent),
+        _entry(3, fund_no=None, author_count=None),
+    ])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        out = sf.fetch_plan(sf.SearchPlan("graphene"), fields="extended")
+    assert list(out["doi"]) == [f"10.5555/entry.{i}" for i in (1, 2, 3)]
+    assert list(out["citations"].isna()) == [False, True, False]
+    assert list(out["open_access"].isna()) == [False, True, False]
+    assert [out.loc[i, "citations"] for i in (0, 2)] == [7, 7]
+    assert not pd.isna(out.loc[1, "title"])
+
+
+def test_a_lone_entry_sent_as_a_bare_object_is_one_record(scopus_api):
+    # Elsevier's JSON can send a one-item array as the item itself.
+    import scopusflow as sf
+
+    scopus_api.serve_pages(1, _entry(1))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        out = sf.fetch_plan(sf.SearchPlan("graphene"))
+    assert list(out["doi"]) == ["10.5555/entry.1"]
+    assert out.attrs["total_results"] == 1
+
+
+def _search_replies():
+    fixture = Path(__file__).resolve().parent / "fixtures" / "search-replies.json"
+    return json.loads(fixture.read_text(encoding="utf-8"))["cases"]
+
+
+@pytest.mark.parametrize("case", _search_replies(), ids=lambda case: case["name"])
+def test_each_reply_of_the_shared_fixture_gives_the_records_both_twins_return(
+    scopus_api, monkeypatch, case
+):
+    # The R suite reads the same file and must return the same records.
+    import pandas as pd
+    import pybliometrics.superclasses.base as base
+
+    import scopusflow as sf
+
+    monkeypatch.setattr(base, "get_content", lambda *args, **kwargs: _Response(
+        {"search-results": json.loads(json.dumps(case["reply"]))}))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        out = sf.fetch_plan(sf.SearchPlan("x"))
+        size = sf.scopus_count("x")
+    # pybliometrics reads a reply without a total as a search that matched
+    # nothing, and keeps no records of it, where the R twin does.
+    untotalled = case["total"] is None
+    records = [] if untotalled else case["expected"]
+    total = 0 if untotalled else case["total"]
+    assert (size, out.attrs["total_results"]) == (total, total)
+    assert len(out) == len(records)
+    for i, expected in enumerate(records):
+        for column, value in expected.items():
+            if value is None:
+                assert pd.isna(out.loc[i, column]), column
+            else:
+                assert out.loc[i, column] == value, column
+
+
+def test_a_reply_that_cannot_be_read_names_its_cell(scopus_api):
+    import scopusflow as sf
+
+    nameless = {"surname": "Doe", "given-name": "A.", "authid": None}
+    scopus_api.serve_pages(1, [_entry(1, author=[nameless])])
+    plan = sf.SearchPlan("graphene", years=[2020], partition="year")
+    with pytest.raises(TypeError, match=r"^The reply to cell 1 \(2020\), "
+                                        r"'graphene AND PUBYEAR IS 2020', could not be read\."):
+        sf.fetch_plan(plan)
+
+
 def test_counts_after_a_harvest_come_from_the_api(scopus_api, tmp_path):
     # A count is sent with the very query string a year cell was harvested
     # under, so the cache used to answer it with the cell's row count. A
@@ -223,7 +348,6 @@ def test_a_complete_harvest_lists_the_authors_the_r_twin_lists(scopus_api):
     # author_names string the fixture records, and the authors column built
     # from it, are both held to what pybliometrics does. The R suite parses
     # the same entry, byte for byte, and expects the same string.
-    from pathlib import Path
 
     from pybliometrics.scopus import ScopusSearch
 
@@ -273,7 +397,6 @@ def test_an_extended_harvest_reads_the_fields_pybliometrics_builds(scopus_api, v
     # shared fixture records, and the row built from them, are both held to
     # what pybliometrics does. The R suite parses the same entries, byte for
     # byte, and expects the same rows.
-    from pathlib import Path
 
     from pybliometrics.scopus import ScopusSearch
 
@@ -432,8 +555,6 @@ def test_a_keyword_without_text_leaves_the_record_through_the_real_parser(abstra
 
 
 def _idxterms_cases():
-    from pathlib import Path
-
     path = Path(__file__).parent / "fixtures" / "abstract-idxterms.json"
     return json.loads(path.read_text(encoding="utf-8"))["cases"]
 

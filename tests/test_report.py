@@ -794,3 +794,115 @@ def test_a_harvest_neither_capped_nor_stopped_reads_as_it_always_has():
         assert "capped" not in text and "cap of" not in text
         assert "stopped" not in text
         assert "not run" not in text
+
+
+# A set that holds other than what was retrieved -------------------------------
+
+
+def test_a_harvest_filtered_since_it_was_retrieved_is_still_complete():
+    records = fixture()
+    kept = records[records["year"] >= 2020]
+    report = sf.scopus_search_report(kept)
+    held = len(kept)
+    assert (report.n_retrieved, report.n_records) == (138, held)
+    text = report.format()
+    assert "Records retrieved: 138\n" in text
+    assert f"Records in the set: {held}, after {138 - held} were taken out\n" in text
+    assert "every record the API reported as matching was retrieved" in text
+    assert "Records identified from Scopus: 138\n" in text
+    assert "138 records retrieved from Scopus, of 138 the API" in text
+    assert f"of the {held} in the set" in text
+    para = report.format("paragraph")
+    assert "The search retrieved 138 records, matching the 138" in para
+    assert (f"Since the retrieval, {138 - held} records have been taken out of the "
+            f"set, which leaves {held}.") in para
+    assert "incomplete" not in para
+    # An unfiltered set reads as before.
+    assert "in the set" not in sf.scopus_search_report(records).format()
+
+
+def test_a_single_search_is_reported_by_what_it_retrieved_once_filtered():
+    # A set the R twin capped, as its scopus_fetch() records one.
+    records = fixture(plan=sf.SearchPlan("x"), cells=False).iloc[:3]
+    records.attrs["max_results"] = 3
+    records.attrs["cell_totals"] = [
+        {"cell": 1, "date": None, "n_records": 3, "reported_total": 9}]
+    text = sf.scopus_search_report(records.iloc[:1]).format()
+    assert "3 retrieved, 9 reported, stopped at the requested cap of 3" in text
+    assert "Records per cell were capped at 3." in text
+    assert "did not bind" not in text
+
+
+def test_merges_in_steps_give_the_prisma_counts_of_one_merge():
+    e = sf.example_records()
+    a, b, d = e.iloc[:60], e.iloc[30:100], e.iloc[90:138]
+    ab = sf.scopus_combine(a, b, dedupe=True)
+    steps = sf.scopus_combine(ab, d, dedupe=True)
+    once = sf.scopus_combine(a, b, d, dedupe=True)
+    text = sf.scopus_search_report(steps).format()
+    assert text == sf.scopus_search_report(once).format()
+    assert "Records retrieved: 178\nRecords in the set: 143\n" in text
+    assert "Records identified from Scopus: 178\n" in text
+    assert "Duplicate records removed before screening: 35\n" in text
+    assert "15 Total records. 178 records retrieved from Scopus." in text
+
+    text = sf.scopus_search_report(sf.scopus_combine(ab, d)).format()
+    assert "Duplicate records removed before screening: 27\n" in text
+    assert ("The last merge kept every record, so duplicates between its sets may "
+            "remain.") in text
+    text = sf.scopus_search_report(sf.scopus_combine(ab, d, dedupe="id_or_doi")).format()
+    assert "from 178 combined, in merges under different rules: matched on" in text
+    assert "lacks an identifier; matched on" in text
+
+    para = sf.scopus_search_report(ab.iloc[:50]).format("paragraph")
+    assert ("Since the merge, 53 records have been taken out of the set, which "
+            "leaves 50.") in para
+
+
+def test_a_set_filtered_before_its_merge_leaves_the_records_identified_unrecorded():
+    records = fixture()
+    report = sf.scopus_search_report(
+        sf.scopus_combine(records.iloc[:50], records.iloc[50:]))
+    assert report.n_retrieved is None
+    text = report.format()
+    why = "since records had been taken out of a set before it was merged"
+    assert f"Records retrieved: unrecorded, {why}" in text
+    assert f"Records identified from Scopus: unrecorded, {why}" in text
+    assert report.prisma["source"][14] == "author"
+    assert (f"How many records the search retrieved is unrecorded, {why}"
+            in report.format("paragraph"))
+    assert "retrieved records unrecorded" in text
+    report.format("markdown")
+
+
+def test_the_arguments_a_harvest_was_given_beside_its_plan_are_reported():
+    records = fixture()
+    records.attrs["request_args"] = {"subj": "COMP", "count": 10}
+    report = sf.scopus_search_report(records)
+    assert report.page_size == 10
+    assert report.request_args == {"subj": "COMP"}
+    sentence = "Every request also carried subj='COMP'."
+    assert sentence in report.prisma["note"][8]
+    para = report.format("paragraph")
+    assert sentence in para and "in pages of 10 records" in para
+    assert report.snippet.endswith(
+        'records = sf.fetch_plan(plan, cursor=False, count=10, subj="COMP")')
+    assert "carried" not in sf.scopus_search_report(fixture()).format("markdown")
+
+
+def test_an_expression_that_holds_its_year_limit_is_not_called_unlimited():
+    # fetch_plan() writes each cell's year limit into the query of its records,
+    # which is all that a merge leaves of the limit.
+    records = sf.example_records().iloc[:4].copy()
+    records["query"] = [f"TITLE(graphene) AND PUBYEAR IS {y}" for y in (2019, 2019, 2020, 2020)]
+    report = sf.scopus_search_report(sf.scopus_combine(records, records, dedupe=True))
+    para = report.format("paragraph")
+    assert ("The search expression was TITLE(graphene) AND PUBYEAR IS 2019; "
+            "TITLE(graphene) AND PUBYEAR IS 2020, year limits included.") in para
+    assert "Years: as the search expression gives them" in report.format()
+    assert report.prisma["note"][7] == (
+        "The search expression is recorded, its year limits included, but no plan "
+        "records any other limit.")
+    assert report.prisma["note"][8] == (
+        "The year limits are in the search expression. Any other limit applied to the "
+        "search, which this set does not record.")

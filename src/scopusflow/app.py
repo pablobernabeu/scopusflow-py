@@ -30,6 +30,7 @@ from .app_helpers import (
     app_code_mirror,
     app_comparison_cost,
     app_fetch_notice,
+    app_incomplete_note,
     app_parse_progress,
     app_search_query,
     app_session_dir,
@@ -40,6 +41,10 @@ logger = logging.getLogger("scopusflow")
 #: Where the package's own modules live, so that a harvest's warnings can be
 #: told apart from a dependency's.
 _PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+#: The words of :func:`scopusflow.fetch.fetch_plan`'s warning of a cell short of
+#: the total the API reported, the one warning that says records are missing.
+_SHORT_OF_TOTAL = "the harvest may be incomplete"
 
 #: The family's brand colours, as docs/stylesheets/brand.css defines them. The
 #: primary is the deep teal the stylesheet keeps for links and buttons, which
@@ -177,34 +182,36 @@ def _demo_worker(plan, should_stop):
 
 
 def _fetch_worker(plan, cache_dir, should_stop):
-    """Run the harvest and return the records with the warnings it raised.
+    """Run the harvest and return the records with its warnings of short cells.
 
     :func:`scopusflow.fetch.fetch_plan` reports a cell short of the total the
     API reported, and a checkpoint it could not use, through :mod:`warnings`,
     which would otherwise go to the stderr of the process behind the browser
     tab, where nobody using the app would see them. Each is logged on the
-    ``"scopusflow"`` logger as it is raised, so it reaches the live terminal,
-    and returned, so the notice at the end can say the harvest may be
-    incomplete. The filter is ``"always"`` for the duration, since the default
-    shows a warning once per line of code and a second short cell would be lost.
-    Only the package's own warnings are taken: ``"always"`` also lets through
-    the deprecation notices a dependency raises, and one of those would mark a
-    complete harvest as possibly incomplete.
+    ``"scopusflow"`` logger as it is raised, so it reaches the live terminal.
+    Those of a cell short of its total are also returned, so the notice at the
+    end can say the harvest may be incomplete. The others, about a checkpoint
+    that could not be used or written, leave no records missing. The filter is
+    ``"always"`` for the duration, since the default shows a warning once per
+    line of code and a second short cell would be lost. Only the package's own
+    warnings are taken, because ``"always"`` also lets through the deprecation
+    notices a dependency raises.
     """
     import scopusflow as sf
 
-    caught: list[str] = []
+    short: list[str] = []
 
     def show(message, category, filename, lineno, file=None, line=None):
         if os.path.abspath(str(filename)).startswith(_PACKAGE_DIR):
-            caught.append(str(message))
             logger.warning("%s", message)
+            if _SHORT_OF_TOTAL in str(message):
+                short.append(str(message))
 
     with warnings.catch_warnings():
         warnings.simplefilter("always")
         warnings.showwarning = show
         records = sf.fetch_plan(plan, cache_dir, True, "parquet", should_stop)
-    return records, caught
+    return records, short
 
 
 def _search_record(records, replayed: bool) -> str:
@@ -320,6 +327,51 @@ def _keyless_config() -> str:
     return path
 
 
+# The clean-up of each page whose session has not ended, and of any whose
+# checkpoints could not all be removed. A page drops its own once it is done.
+_OPEN_SESSIONS: set = set()
+
+
+def _close_sessions() -> None:
+    """End every session still open, as the closing of its tab would."""
+    for close in list(_OPEN_SESSIONS):
+        close()
+
+
+# As for the pybliometrics folder: NiceGUI's shutdown hook closes the sessions
+# when the server shuts down with tabs open, and this covers an exit that
+# bypasses it. It also runs once a harvest's thread has ended, so it removes a
+# checkpoint that thread was writing as the server shut down.
+atexit.register(_close_sessions)
+
+
+def _configured_token(key: str) -> str | None:
+    """The InstToken the user's own pybliometrics configuration pairs with
+    ``key``, or ``None`` when it holds no such key or no token for it.
+
+    pybliometrics pairs the two comma-separated lists by position, and there may
+    be fewer tokens than keys. Either entry may be missing, and one left empty
+    reads as a list of one empty string.
+    """
+    from configparser import ConfigParser
+    from itertools import zip_longest
+
+    from pybliometrics.utils import startup
+
+    config = ConfigParser()
+    config.optionxform = str  # pybliometrics' entry names are case-sensitive
+    config.read(startup.CONFIG_FILE)
+    keys, tokens = (
+        [entry.strip() for entry in
+         config.get("Authentication", name, raw=True, fallback="").split(",")]
+        for name in ("APIKey", "InstToken")
+    )
+    for configured, token in zip_longest(keys, tokens):
+        if configured == key and token:
+            return token
+    return None
+
+
 def _init_key(key: str) -> None:
     """Give pybliometrics the pasted key, held in memory and never written.
 
@@ -327,7 +379,9 @@ def _init_key(key: str) -> None:
     creates ``~/.config/pybliometrics.cfg`` with the key in it in plain text.
     The user's own configuration is therefore used when it exists. ``init()``
     reads it without writing the key, though it creates any missing cache
-    folders and adds missing ``[Directories]`` entries. Otherwise, pybliometrics
+    folders and adds missing ``[Directories]`` entries. Given ``keys``, it leaves
+    the InstToken of the configuration out, so a key found there is passed with
+    its own token (see :func:`_configured_token`). Otherwise, pybliometrics
     is pointed at a key-less configuration in a temporary folder.
     ``startup.CONFIG_FILE`` is the path ``init()`` itself looks for.
     ``constants.CONFIG_FILE`` is a separate binding, made when pybliometrics
@@ -337,7 +391,8 @@ def _init_key(key: str) -> None:
     from pybliometrics.utils import startup
 
     if os.path.exists(startup.CONFIG_FILE):
-        pybliometrics.init(keys=[key])
+        token = _configured_token(key)
+        pybliometrics.init(keys=[key], inst_tokens=[token] if token else None)
     else:
         pybliometrics.init(config_path=_keyless_config(), keys=[key])
 
@@ -361,6 +416,7 @@ def launch(host: str = "127.0.0.1", port: int = 8080, show: bool = True,
     this_year = datetime.date.today().year
     demo_first, demo_last = _demo_year_span()
     nicegui_app.on_shutdown(_remove_pyb_dir)
+    nicegui_app.on_shutdown(_close_sessions)
 
     @ui.page("/")
     def index():  # a fresh page scope per client
@@ -373,12 +429,16 @@ def launch(host: str = "127.0.0.1", port: int = 8080, show: bool = True,
         # "busy" names the long job in flight, "fetch", "count" or "compare",
         # or is None. One runs at a time: all three drive the process-wide key
         # and the one "scopusflow" logger, whose lines would otherwise reach
-        # both log pumps at once.
-        job = {"busy": None, "stop": False, "records": None, "timer": None}
+        # both log pumps at once. "closed" is set when the session ends, after
+        # which the page's elements are gone and a job still running has
+        # nothing to report to. "changes" counts the changes to the plan, so a
+        # plan check can tell whether its answer still fits the screen.
+        job = {"busy": None, "stop": False, "records": None, "timer": None,
+               "closed": False, "changes": 0}
         # Harvest checkpoints live under the temp directory (not the working
         # directory) so search terms do not linger on disk. The base is shared
         # by every open tab, so each page scope keys its checkpoints under its
-        # own per-session subdirectory and, when the tab closes, removes only
+        # own per-session subdirectory and, when the session ends, removes only
         # that: removing the base would delete another session's checkpoints
         # mid-harvest.
         session_dir = app_session_dir(
@@ -393,10 +453,11 @@ def launch(host: str = "127.0.0.1", port: int = 8080, show: bool = True,
         cmp_handler = _QueueHandler(cmp_log_queue)
         cmp_handler.setFormatter(logging.Formatter("%(message)s"))
 
-        # When the user closes the tab, stop a running harvest (so a real fetch
-        # does not keep spending quota) and tear down the log pump at once.
-        def _on_disconnect():
-            job["stop"] = True
+        # When the session ends, stop a running harvest (so a real fetch does not
+        # keep spending quota), tear down the log pump and remove the session's
+        # checkpoints.
+        def _close_session():
+            job["stop"] = job["closed"] = True
             if job["timer"] is not None:
                 try:
                     job["timer"].cancel()
@@ -406,8 +467,19 @@ def launch(host: str = "127.0.0.1", port: int = 8080, show: bool = True,
             scopus_logger.removeHandler(handler)
             scopus_logger.removeHandler(cmp_handler)
             shutil.rmtree(session_dir, ignore_errors=True)
+            if not os.path.exists(session_dir):
+                _OPEN_SESSIONS.discard(_close_session)
 
-        ui.context.client.on_disconnect(_on_disconnect)
+        # A session ends when its tab has closed, not when its connection drops:
+        # a browser that loses the connection for a moment takes the same page
+        # up again. NiceGUI 3 and later delete the page only once the browser has
+        # stayed away for the reconnect timeout, and call on_disconnect at every
+        # drop. NiceGUI 2 has no on_delete, and its on_disconnect waits for that
+        # timeout itself. A page still open when the app stops is closed by
+        # _close_sessions().
+        _OPEN_SESSIONS.add(_close_session)
+        client = ui.context.client
+        getattr(client, "on_delete", client.on_disconnect)(_close_session)
 
         # The family's palette, so that the buttons, focus rings and progress
         # bars are drawn in a primary that text can be read on (see
@@ -573,6 +645,7 @@ def launch(host: str = "127.0.0.1", port: int = 8080, show: bool = True,
             # to the plan drops it, as the R twin's app drops its note. Left
             # standing, it would price a search nobody had asked about.
             update_code()
+            job["changes"] += 1
             size_label.text = ""
 
         # demo is here too: the script says whether what the user saw was
@@ -616,16 +689,23 @@ def launch(host: str = "127.0.0.1", port: int = 8080, show: bool = True,
                 return
             size_label.text = "Checking size…"
             job["busy"] = "count"
+            checked = job["changes"]
             try:
                 _init_key((key_in.value or "").strip())
                 n = await run.io_bound(
                     sf.scopus_count, _query(), yrs,
                     field_in.value or None, view_in.value
                 )
+                # The answer goes with the plan it was asked for, which
+                # on_plan_change() has already taken off the screen.
+                if job["closed"] or job["changes"] != checked:
+                    return
                 size_label.text = (
                     f"This query matches {n:,} records across {cells} {unit}{span}."
                 )
             except Exception as exc:
+                if job["closed"]:
+                    return
                 size_label.text = ""
                 ui.notify(f"Could not size the search: {exc}", type="negative")
             finally:
@@ -658,6 +738,12 @@ def launch(host: str = "127.0.0.1", port: int = 8080, show: bool = True,
         def _render(records, replayed):
             results.clear()
             with results:
+                # Above the records for as long as they are on screen, since the
+                # notice that says the same soon goes.
+                incomplete = app_incomplete_note(records)
+                if incomplete:
+                    ui.label(incomplete).classes(
+                        "text-sm text-dark bg-amber-2 rounded q-px-sm q-py-xs")
                 if records is None or len(records) == 0:
                     ui.label("No records.")
                     return
@@ -789,6 +875,8 @@ def launch(host: str = "127.0.0.1", port: int = 8080, show: bool = True,
                     records, warned = await run.io_bound(
                         _fetch_worker, plan, cache, lambda: job["stop"]
                     )
+                if job["closed"]:
+                    return
                 job["records"] = records
                 progress.set_value(1.0)
                 try:
@@ -801,12 +889,14 @@ def launch(host: str = "127.0.0.1", port: int = 8080, show: bool = True,
                     ui.notify(f"Retrieved the records, but could not show them: {exc}",
                               type="warning", multi_line=True, close_button=True)
                 # A stopped harvest is announced as a stop, so it is not taken
-                # for the whole search, and one that warned as possibly
-                # incomplete.
+                # for the whole search, and one short of the API's totals as
+                # possibly incomplete.
                 message, kind = app_fetch_notice(records, warned)
-                ui.notify(message, type=kind, multi_line=bool(warned),
-                          close_button=bool(warned))
+                short = app_incomplete_note(records) is not None
+                ui.notify(message, type=kind, multi_line=short, close_button=short)
             except Exception as exc:  # report any failure in the UI, never crash
+                if job["closed"]:
+                    return
                 logger.info("Error: %s", exc)
                 progress.set_value(0)
                 progress.visible = False
@@ -814,12 +904,17 @@ def launch(host: str = "127.0.0.1", port: int = 8080, show: bool = True,
             finally:
                 if timer is not None:
                     timer.cancel()
-                _drain()
                 scopus_logger.removeHandler(handler)
                 job["timer"] = None
                 job["busy"] = None
-                progress_label.text = ""
-                fetch_btn.enable()
+                if job["closed"]:
+                    # The cell in flight as the session ended may have written
+                    # its checkpoint while the folder was being removed.
+                    _close_session()
+                else:
+                    _drain()
+                    progress_label.text = ""
+                    fetch_btn.enable()
 
         def on_cancel():
             if job["busy"] == "fetch":
@@ -846,6 +941,10 @@ def launch(host: str = "127.0.0.1", port: int = 8080, show: bool = True,
                           type="warning")
                 return
             yrs = _cmp_years()
+            # Whether the counts are invented, fixed at the click as on_fetch
+            # fixes it, so the note under the figure describes the comparison
+            # that was drawn.
+            simulated = bool(demo.value)
             job["busy"] = "compare"
             cmp_btn.disable()
             compare_results.clear()
@@ -860,7 +959,7 @@ def launch(host: str = "127.0.0.1", port: int = 8080, show: bool = True,
                 # live terminal) via the dedicated pump.
                 scopus_logger.addHandler(cmp_handler)
                 timer = ui.timer(0.2, _cmp_drain)
-                if demo.value:
+                if simulated:
                     cmp = await run.io_bound(_demo_compare_worker, _query(), terms, yrs)
                 else:
                     _init_key((key_in.value or "").strip())
@@ -868,6 +967,8 @@ def launch(host: str = "127.0.0.1", port: int = 8080, show: bool = True,
                         sf.compare_topics, _query(), terms, yrs,
                         field_in.value or None, view_in.value,
                     )
+                if job["closed"]:
+                    return
                 cmp_progress.set_value(1.0)
                 with compare_results:
                     import matplotlib
@@ -892,7 +993,7 @@ def launch(host: str = "127.0.0.1", port: int = 8080, show: bool = True,
                         )
                         plt.tight_layout()
                         plt.gcf().canvas.draw()  # settle the label de-collision
-                    if demo.value:
+                    if simulated:
                         # The figure's own caption names the Search API, which is
                         # true of a real comparison but not of this one, so say
                         # plainly where the demo's numbers came from.
@@ -907,17 +1008,20 @@ def launch(host: str = "127.0.0.1", port: int = 8080, show: bool = True,
                             cmp.to_csv(index=False), "scopus-comparison.csv"),
                     ).props("outline size=sm")
             except Exception as exc:
+                if job["closed"]:
+                    return
                 compare_results.clear()
                 ui.notify(f"Comparison failed: {exc}", type="negative")
             finally:
                 if timer is not None:
                     timer.cancel()
-                _cmp_drain()
                 scopus_logger.removeHandler(cmp_handler)
-                cmp_progress.visible = False
-                cmp_progress_label.text = ""
                 job["busy"] = None
-                cmp_btn.enable()
+                if not job["closed"]:
+                    _cmp_drain()
+                    cmp_progress.visible = False
+                    cmp_progress_label.text = ""
+                    cmp_btn.enable()
 
     ui.run(host=host, port=port, show=show, reload=reload, title="scopusflow")
 

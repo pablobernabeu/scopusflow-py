@@ -373,3 +373,106 @@ def test_the_search_records_item_16_names_the_rule_the_merge_used():
     assert note(merged) == (
         "3 duplicate records removed by scopus_combine() from 10 combined, "
         "matched on the Scopus identifier and failing that the DOI.")
+
+
+# Merging in steps ------------------------------------------------------------
+
+
+def test_merges_in_steps_record_what_one_merge_of_the_same_sets_records():
+    e = sf.example_records()
+    a, b, d = e.iloc[:60], e.iloc[30:100], e.iloc[90:138]
+    once = sf.scopus_combine(a, b, d, dedupe=True)
+    ab = sf.scopus_combine(a, b, dedupe=True)
+    steps = sf.scopus_combine(ab, d, dedupe=True)
+    assert list(steps["title"]) == list(once["title"])
+    # 60 + 70 + 48 records went in, and 143 were kept.
+    assert once.attrs["combined"]["n_in"] == 178
+    assert once.attrs["combined"]["n_removed"] == 35
+    assert steps.attrs["combined"] == once.attrs["combined"]
+
+    # A last merge that keeps every row adds its set, and forgets nothing.
+    plain = sf.scopus_combine(ab, d)
+    recorded = plain.attrs["combined"]
+    assert (recorded["n_in"], recorded["n_removed"]) == (178, 27)
+    assert recorded["deduplicated"] is True
+    assert recorded["rule"] == ["id_or_shared_doi", None]
+    # A later merge that de-duplicates covers those rows too.
+    again = sf.scopus_combine(plain, dedupe=True)
+    assert again.attrs["combined"] == once.attrs["combined"]
+
+
+def test_a_merge_under_another_rule_keeps_the_earlier_rule_and_shared_dois():
+    def records(ids, dois):
+        return sf.to_records([{"eid": f"2-s2.0-{i}", "doi": doi, "title": "T"}
+                              for i, doi in zip(ids, dois, strict=True)])
+
+    x = records([1, 2], ["10.1/a", "10.1/a"])
+    y = records([3, 4], ["10.1/a", "10.1/b"])
+    z = records([5], ["10.1/b"])
+    first = sf.scopus_combine(x, y, dedupe="id_or_doi")
+    assert first.attrs["combined"]["shared_dois"] == ["10.1/a"]
+    both = sf.scopus_combine(first, z, dedupe="id_or_doi").attrs["combined"]
+    assert both["doi_conflicts"] == 2
+    assert both["shared_dois"] == ["10.1/a", "10.1/b"]
+    assert both["n_removed"] == 3
+    mixed = sf.scopus_combine(first, z, dedupe=True).attrs["combined"]
+    assert mixed["rule"] == ["id_or_doi", "id_or_shared_doi"]
+    assert mixed["n_removed"] == 2
+
+
+def test_a_set_that_has_lost_records_since_its_merge_brings_no_counts():
+    e = sf.example_records()
+    a = e.iloc[:60]
+    ab = sf.scopus_combine(a, e.iloc[30:100], dedupe=True)
+    assert ab.attrs["combined"]["filtered"] is False
+    # The two halves of one merged set must not each bring its 27 duplicates.
+    joined = sf.scopus_combine(ab.iloc[:50], ab.iloc[50:103]).attrs["combined"]
+    assert (joined["n_in"], joined["n_removed"]) == (103, 0)
+    assert joined["filtered"] is True
+    later = sf.scopus_combine(sf.scopus_combine(ab.iloc[:50], a), a)
+    assert later.attrs["combined"]["filtered"] is True
+
+
+@pytest.mark.parametrize("rule", [True, "id_or_doi", "id_then_doi"])
+def test_records_merge_on_the_one_key_column_they_have(rule):
+    # As read_records() returns a file that another tool wrote.
+    a = pd.DataFrame({"doi": ["10.1/a", "10.1/b", None], "title": ["A", "B", "C"]})
+    assert list(sf.scopus_combine(a, a, dedupe=rule)["title"]) == ["A", "B", "C", "C"]
+    b = pd.DataFrame({"scopus_id": ["1", "2"], "title": ["A", "B"]})
+    assert list(sf.scopus_combine(b, b, dedupe=rule)["title"]) == ["A", "B"]
+
+
+def test_records_without_a_key_column_cannot_be_de_duplicated():
+    a = pd.DataFrame({"title": ["A"]})
+    assert len(sf.scopus_combine(a, a)) == 2
+    with pytest.raises(ValueError, match="must have a scopus_id or doi column. Found 'title'"):
+        sf.scopus_combine(a, a, dedupe=True)
+
+
+def test_the_arguments_of_the_requests_survive_a_merge():
+    def harvest(args=None):
+        records = sf.example_records()
+        records.attrs["request_args"] = args
+        return records
+
+    def merged(*sets):
+        out = sf.scopus_combine(*sets, dedupe=True)
+        note = sf.scopus_search_report(out).prisma["note"][8]
+        return out.attrs.get("request_args"), note
+
+    comp, maths = {"subj": "COMP"}, {"subj": "MATH"}
+    args, note = merged(harvest(comp), harvest(comp))
+    assert args == comp and "Every request also carried subj='COMP'." in note
+    args, note = merged(harvest(comp), harvest(maths))
+    assert args == [comp, maths]
+    assert ("The requests of the merged searches carried different arguments: "
+            "subj='COMP' or subj='MATH'.") in note
+    # A set without them was sent none or has lost the record.
+    args, note = merged(sf.scopus_combine(harvest(comp), harvest()), harvest(maths))
+    assert args == [comp, {}, maths]
+    assert ("Some of the merged searches carried further arguments (subj='COMP' or "
+            "subj='MATH'), and the others record none.") in note
+    # A page size is no limit, so a difference in it alone is not named.
+    assert merged(harvest({**comp, "count": 10}), harvest(comp))[0] == comp
+    args, note = merged(harvest({"count": 10}), harvest())
+    assert args is None and "merged searches" not in note

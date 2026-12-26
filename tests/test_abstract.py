@@ -1,7 +1,9 @@
 """Offline tests for abstract retrieval (no API key, fake pybliometrics)."""
 
+import pickle
 import sys
 import types
+import warnings
 
 import pandas as pd
 import pytest
@@ -230,6 +232,63 @@ def _reference(position):
         volume=None, issue=None, first=None, last=None, citedbycount=None,
         type="resolved", text=None, fulltext=None,
     )
+
+
+def test_include_takes_one_name_as_a_string(monkeypatch):
+    # The string was read letter by letter, and refused with a message that
+    # lists the very name it held.
+    document = types.SimpleNamespace(
+        eid="2-s2.0-1", doi="10.1/a", title="T", description="A.",
+        publicationName="J", coverDate="2020-01-01", citedby_count="1",
+        references=[_reference(1)], refcount="1",
+    )
+    _stand_in(monkeypatch, lambda ident: document)
+    one = scopus_abstract("10.1/a", view="REF", include="references")
+    listed = scopus_abstract("10.1/a", view="REF", include=("references",))
+    assert list(one.columns) == list(listed.columns) == [*ABSTRACT_COLUMNS, "references"]
+    with pytest.raises(ValueError, match="include must name only"):
+        scopus_abstract("10.1/a", view="REF", include="reference")
+
+
+def test_a_short_reference_list_served_from_its_checkpoint_warns_again(
+    monkeypatch, tmp_path
+):
+    # The checkpoint of a document missing references used to be served as a
+    # finished one, without a word.
+    short = types.SimpleNamespace(
+        eid="2-s2.0-1", doi="10.1/short", title="T", description="A.",
+        publicationName="J", coverDate="2020-01-01", citedby_count="1",
+        references=[_reference(1)], refcount="3",
+    )
+    calls = _stand_in(monkeypatch, lambda ident: short)
+
+    def retrieve():
+        return scopus_abstract("10.1/short", view="FULL", include=("references",),
+                               cache_dir=str(tmp_path))
+
+    with pytest.warns(UserWarning, match="refcount=3") as first:
+        out = retrieve()
+    with pytest.warns(UserWarning, match="refcount=3") as again:
+        resumed = retrieve()
+    assert calls == ["10.1/short"]
+    assert len(resumed.loc[0, "references"]) == 1
+    # The count the checkpoint keeps stays out of the result.
+    assert list(resumed.columns) == list(out.columns)
+    assert "refcount" not in out.columns
+    checkpoint = next(tmp_path.iterdir())
+    assert str(again[0].message) == (
+        f"{first[0].message} The row was served from the checkpoint {checkpoint}. "
+        "Delete that file to retrieve the identifier again."
+    )
+
+    # A checkpoint that records no count is served as it is.
+    row = pickle.loads(checkpoint.read_bytes())
+    del row["refcount"]
+    checkpoint.write_bytes(pickle.dumps(row))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        retrieve()
+    assert calls == ["10.1/short"]
 
 
 def test_a_ref_list_pybliometrics_paged_is_one_document_in_n_requests():

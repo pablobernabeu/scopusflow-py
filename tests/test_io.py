@@ -329,3 +329,92 @@ def test_a_csv_with_blank_fields_reads_as_the_r_twin_reads_it():
     assert list(top["value"]) == ["A.I. Mtz-Enríquez", "Doe A.", "Lee K.",
                                   "Ono Y.", "Smith J."]
     assert list(top["n"]) == [2, 1, 1, 1, 1]
+
+
+def test_a_file_without_any_record_column_is_refused_with_the_columns_it_has(tmp_path):
+    path = tmp_path / "foreign.csv"
+    foreign = pd.DataFrame({"Authors": ["Li X."], "Title": ["Invented"], "Year": [2020],
+                            "DOI": ["10.5555/a"]})
+    foreign.to_csv(path, index=False)
+    message = (r"^The file must have record columns such as scopus_id, doi or title\. "
+               r"Found 'Authors', 'Title', 'Year', 'DOI'\.$")
+    with pytest.raises(ValueError, match=message):
+        sf.read_records(path)
+    # A semicolon-separated file, as spreadsheet software saves in many
+    # locales, whose rows need not even hold the same number of commas.
+    path.write_text("doi;title;year\n" + "10.1/a;A;2020\n10.1/b;A, b;2020\n" * 3, encoding="utf-8")
+    with pytest.raises(ValueError, match=(
+            r"Found 'doi;title;year'\. Its fields must be separated by commas\.$")):
+        sf.read_records(path)
+    # Only the first ten names are listed, and an empty file has none.
+    path.write_text(",".join(f"c{i}" for i in range(1, 15)) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"'c9', 'c10' and 4 more\.$"):
+        sf.read_records(path)
+    path.write_text("", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"Found no columns\.$"):
+        sf.read_records(path)
+
+
+def test_a_parquet_file_without_any_record_column_is_refused_too(tmp_path):
+    pytest.importorskip("pyarrow")
+    path = tmp_path / "foreign.parquet"
+    pd.DataFrame({"DOI": ["10.5555/a"], "Title": ["Invented"]}).to_parquet(path)
+    with pytest.raises(ValueError, match=r"Found 'DOI', 'Title'\.$"):
+        sf.read_records(path)
+
+
+def test_a_frame_without_any_record_column_is_not_written(tmp_path):
+    # read_records() would refuse the file.
+    path = tmp_path / "foreign.csv"
+    with pytest.raises(ValueError, match=r"^records must have record columns .* Found 'DOI'\.$"):
+        sf.write_records(pd.DataFrame({"DOI": ["10.5555/a"]}), path)
+    assert not path.exists()
+
+
+def test_a_csv_with_some_of_the_record_columns_still_reads(tmp_path):
+    path = tmp_path / "some.csv"
+    path.write_bytes("\ufeffdoi,Journal\n10.1/a,J\n".encode())
+    records = sf.read_records(path)
+    assert list(records.columns) == ["doi", "Journal"]
+    assert records.loc[0, "doi"] == "10.1/a"
+    path.write_text("doi,Journal\n", encoding="utf-8")
+    assert sf.read_records(path).shape == (0, 2)
+
+
+def test_only_an_empty_field_and_na_read_as_missing_as_in_the_r_twin():
+    """The R suite asserts the same values on a byte-identical file. pandas'
+    own rules read the titles None, null, nan and N/A as missing."""
+    from pathlib import Path
+
+    records = sf.read_records(Path(__file__).parent / "fixtures" / "added-columns.csv")
+
+    def values(column):
+        return [None if pd.isna(v) else v for v in records[column]]
+
+    assert values("title") == ["None", "null", "nan", "N/A"]
+    assert values("doi") == ["10.1000/fixture.a", "10.1000/fixture.b", "10.1000/fixture.c", None]
+    assert values("year") == [2020, 2021, None, None]
+    assert str(records["year"].dtype) == "Int64"
+    assert values("include") == ["yes", "no", None, None]
+    assert values("note 1") == ["007", "1.0", "N/A", "NaN, twice"]
+
+
+def test_a_column_the_user_added_comes_back_from_csv(tmp_path):
+    records = sf.example_records().head(3)
+    records["include"] = ["yes", "no", None]
+    records["note 1"] = ["007", "None", 'a "b",\nc']
+    records["score"] = [1.5, None, 3]
+    records["rater"] = [2, 1, 2]
+    records["kept"] = [True, False, True]
+    path = tmp_path / "screened.csv"
+    sf.write_records(records, path)
+    restored = sf.read_records(path)
+    assert list(restored.columns) == list(records.columns)
+    assert list(restored["include"])[:2] == ["yes", "no"]
+    assert pd.isna(restored.loc[2, "include"])
+    assert list(restored["note 1"]) == list(records["note 1"])
+    pd.testing.assert_frame_equal(restored[["score", "rater", "kept"]],
+                                  records[["score", "rater", "kept"]])
+    # A second trip changes nothing.
+    sf.write_records(restored, path)
+    pd.testing.assert_frame_equal(sf.read_records(path), restored)

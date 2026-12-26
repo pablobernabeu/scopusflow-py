@@ -49,6 +49,13 @@ def test_assemble_sorts_reference_first_then_descending_average():
     assert list(comp["abridged_query"]) == ["high", "low"]
 
 
+def test_topics_with_equal_shares_come_in_byte_order():
+    # The R twin sorts by the same rule in every locale.
+    n = {2020: 10}
+    df = _assemble("graphene", "q", n, [(t, "q", n) for t in ("carbon", "étain", "Zinc")], [2020])
+    assert list(df["abridged_query"]) == ["graphene", "Zinc", "carbon", "étain"]
+
+
 def test_compare_topics_validates_input():
     with pytest.raises(ValueError):
         compare_topics("", ["x"], [2020])
@@ -327,3 +334,17 @@ def test_plot_comparison_decollides_many_converging_labels():
     line_px = 8 * fig.dpi / 72
     ys = sorted(ax.transData.transform((0, t.xyann[1]))[1] for t in labels)
     assert all(b - a >= line_px for a, b in zip(ys, ys[1:], strict=False))
+
+
+def test_years_can_come_from_a_generator(monkeypatch):
+    scopus = types.ModuleType("pybliometrics.scopus")
+    scopus.ScopusSearch = lambda query, **kwargs: types.SimpleNamespace(
+        get_results_size=lambda: 10)
+    pkg = types.ModuleType("pybliometrics")
+    pkg.scopus = scopus
+    monkeypatch.setitem(sys.modules, "pybliometrics", pkg)
+    monkeypatch.setitem(sys.modules, "pybliometrics.scopus", scopus)
+    given = compare_topics("graphene", ["oxide"], years=(y for y in range(2020, 2022)))
+    assert given["year"].tolist() == [2020, 2021] * 2
+    with pytest.raises(ValueError, match="years must be a non-empty sequence"):
+        compare_topics("graphene", ["oxide"], years=iter(()))

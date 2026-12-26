@@ -1,0 +1,33 @@
+{
+  "about": "Shared byte for byte by the R and Python suites of scopusflow. Each case is a DOI as a source may spell it, with the DOI both twins compare it by. White space around it is dropped, the no-break space of a web page included, and so are a resolver prefix and a 'doi:' label, in either order and more than once. The case is kept, since comparison ignores it. A null is a value that holds no DOI.",
+  "cases": [
+    {"input": "10.1/a", "doi": "10.1/a"},
+    {"input": "10.1/A", "doi": "10.1/A"},
+    {"input": " 10.1/a ", "doi": "10.1/a"},
+    {"input": "https://doi.org/10.1/a", "doi": "10.1/a"},
+    {"input": "http://dx.doi.org/10.1/a", "doi": "10.1/a"},
+    {"input": "https://www.doi.org/10.1/a", "doi": "10.1/a"},
+    {"input": "HTTPS://DOI.ORG/10.1/a", "doi": "10.1/a"},
+    {"input": "doi.org/10.1/a", "doi": "10.1/a"},
+    {"input": "doi:10.1/a", "doi": "10.1/a"},
+    {"input": "DOI: 10.1/a", "doi": "10.1/a"},
+    {"input": "doi:https://doi.org/10.1/a", "doi": "10.1/a"},
+    {"input": "DOI: https://doi.org/10.1/A", "doi": "10.1/A"},
+    {"input": "https://doi.org/doi:10.1/a", "doi": "10.1/a"},
+    {"input": "doi: doi: 10.1/a", "doi": "10.1/a"},
+    {"input": "https://doi.org/https://doi.org/10.1/a", "doi": "10.1/a"},
+    {"input": "10.1/a\u00a0", "doi": "10.1/a"},
+    {"input": "\u00a010.1/a", "doi": "10.1/a"},
+    {"input": "10.1/a\u202f\u3000", "doi": "10.1/a"},
+    {"input": "DOI:\u00a0https://doi.org/doi: 10.1/a\u00a0", "doi": "10.1/a"},
+    {"input": "\t10.1/a\n", "doi": "10.1/a"},
+    {"input": "10.1/doi:a", "doi": "10.1/doi:a"},
+    {"input": "10.1/https://doi.org/a", "doi": "10.1/https://doi.org/a"},
+    {"input": "10.1007/978-3-319-10470-6_1", "doi": "10.1007/978-3-319-10470-6_1"},
+    {"input": "", "doi": null},
+    {"input": " \u00a0", "doi": null},
+    {"input": "doi:", "doi": null},
+    {"input": "https://doi.org/", "doi": null},
+    {"input": "DOI: https://doi.org/ ", "doi": null}
+  ]
+}

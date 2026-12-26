@@ -118,7 +118,9 @@ def app_code_mirror(query, years=None, field=None, view="STANDARD",
     the key from the user's pybliometrics configuration. When
     ``compare_terms`` are supplied, a topic-comparison block is appended over
     ``compare_years``, or over the plan's own years when that is not given,
-    with the chosen ``highlight``, ``interval`` and ``counts_in_legend``. The
+    with the chosen ``highlight``, ``interval`` and ``counts_in_legend``. Its
+    counts are saved before they are plotted, and plotted only when there is a
+    share to draw, which a search that matched nothing has none of. The
     comparison's span is separate because the app compares over the last six
     years when the plan is not partitioned by year, and the script has to name
     the span that ran. The harvest's checkpoints go to a directory of the plan's
@@ -213,13 +215,50 @@ def app_code_mirror(query, years=None, field=None, view="STANDARD",
             "",
             "# Compare how sub-topics co-occur with the search over time, as a",
             "# share of it (one count request per term per year, plus one per",
-            "# year for the reference topic). The plot shows in an interactive",
-            "# session, and this block saves nothing when the script is run",
-            "# with python.",
+            "# year for the reference topic).",
             f"cmp = sf.compare_topics({_join(cmp_args)})",
-            f"sf.plot_comparison({', '.join(plot_args)})",
+            "cmp.to_csv('scopus-comparison.csv', index=False)",
+            "",
+            "# Plot the shares when there are any. A search that matched nothing has",
+            "# none. The plot shows in an interactive session, and is not saved when",
+            "# the script is run with python.",
+            "shares = cmp.loc[cmp['query_type'] == 'comparison', 'comparison_percentage']",
+            "if shares.notna().any():",
+            f"    sf.plot_comparison({', '.join(plot_args)})",
         ]
     return "\n".join(lines)
+
+
+def app_short_cells_text(records) -> str | None:
+    """What the app says of the cells that hold fewer records than the API
+    reported for them, or ``None`` when there are none.
+
+    A cell whose total is unrecorded cannot be judged, so it counts as whole.
+    The counts come from the records' own ``cell_totals``, so a cell resumed
+    from its checkpoint, which raises no warning, is included."""
+    cells = getattr(records, "attrs", {}).get("cell_totals") or []
+    short = [(cell["n_records"], cell["reported_total"]) for cell in cells
+             if cell["reported_total"] is not None
+             and cell["n_records"] < cell["reported_total"]]
+    if not short:
+        return None
+    held = sum(n for n, _ in short)
+    reported = sum(total for _, total in short)
+    one = len(short) == 1
+    return (f"{len(short):,} of {len(cells):,} cell{'' if len(cells) == 1 else 's'} "
+            f"{'holds' if one else 'hold'} fewer records than the Scopus API reports "
+            f"for {'it' if one else 'them'} ({held:,} of {reported:,}).")
+
+
+def app_incomplete_note(records) -> str | None:
+    """The note that stays above the records while a harvest known to be short
+    of its search is on screen, or ``None`` when none is needed. The R twin
+    shows the same note in its Retrieval card."""
+    short = app_short_cells_text(records)
+    if short is None:
+        return None
+    return (f"The harvest may be incomplete. {short} The figure by year counts the "
+            "records retrieved, not publications per year.")
 
 
 def app_fetch_notice(records, warned=None) -> tuple[str, str]:
@@ -228,9 +267,10 @@ def app_fetch_notice(records, warned=None) -> tuple[str, str]:
     A harvest the Cancel button stopped records how many of its cells ran (see
     :func:`scopusflow.fetch.fetch_plan`), and the notice gives them as a
     warning, where 'Retrieved N records.' would present the part as the whole.
-    ``warned`` holds the warnings the harvest raised, a cell short of the total
-    the API reported among them. A harvest that raised one may be incomplete,
-    and the notice says so and names the first.
+    ``warned`` holds the harvest's warnings of a cell short of the total the API
+    reported. A harvest that raised one may be incomplete, and the notice says
+    so and names the first. A harvest resumed from checkpoints raises none for
+    the cells it loads, so their totals are read as well.
     """
     attrs = getattr(records, "attrs", {})
     if attrs.get("stopped_early") is True:
@@ -238,9 +278,10 @@ def app_fetch_notice(records, warned=None) -> tuple[str, str]:
         return (f"Stopped after {attrs.get('cells_run')} of {planned} "
                 f"cell{'' if planned == 1 else 's'}.", "warning")
     n = len(records)
-    if warned:
+    reason = warned[0] if warned else app_short_cells_text(records)
+    if reason:
         return (f"Retrieved {n:,} records, but the harvest may be incomplete. "
-                f"{warned[0]}", "warning")
+                f"{reason}", "warning")
     return f"Retrieved {n:,} records.", "positive" if n else "warning"
 
 

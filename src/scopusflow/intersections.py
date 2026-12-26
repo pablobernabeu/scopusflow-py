@@ -209,7 +209,7 @@ def scopus_intersections(
     """
     out = _intersection_rows(concepts, intersections, abbrev, sep, field)
 
-    ys = sorted(set(_check_years(years))) if years else None
+    ys = sorted(set(_check_years(years) or [])) or None
     if verbose:
         n_inter = int((out["type"] == "intersection").sum())
         logger.info(

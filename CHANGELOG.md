@@ -7,6 +7,112 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `scopus_search_report()` gives the records retrieved and the records in the
+  set apart. A complete harvest that had since been filtered was called
+  incomplete, in the methods paragraph too, and the rows left were given as the
+  records identified from Scopus. After a de-duplicated merge, item 15 and the
+  paragraph gave the rows kept as the records retrieved. Re-run a record made
+  from a filtered or de-duplicated set.
+- `scopus_combine()` counts the duplicates that earlier merges removed when it
+  is given a set that is itself merged. The search record of a cumulative set
+  built in steps gave too few records identified and too few duplicates
+  removed, and after a last merge without `dedupe` it said that none had been.
+  `rule` then lists every rule applied, and `shared_dois` and `filtered` are
+  new in `attrs["combined"]`.
+- `scopus_search_report()` names the further arguments `fetch_plan()` was
+  given, such as `subj="COMP"`, and the page size set through `count`, where it
+  said that only the plan's limits applied.
+- `scopus_search_report()` no longer says that the year limit of a merged
+  harvest is unrecorded beside the expression that states it.
+- `read_records()` refuses a file with none of the record columns, such as one
+  separated by semicolons, and names the columns it found, where it returned
+  the table as it was. `write_records()`, `to_bibtex()` and `to_ris()` refuse
+  such a frame too.
+- `read_records()` keeps the titles 'None', 'null', 'nan' and 'N/A' in a CSV,
+  where it read them as missing. Only an empty field and `NA` are missing.
+- `extract_dois()` and `diff_dois()` refuse a frame without a `doi` column,
+  where they returned its column names as DOIs. They read a string as one DOI,
+  where they split it into characters.
+- `extract_dois()`, both diffs, `scopus_combine()` and the corpus writer clean
+  a DOI such as `doi: https://doi.org/10.1/a`, where it counted as another
+  record.
+- `to_bibtex()` writes a DOI as it stands, where it escaped underscores and
+  biblatex printed a wrong DOI. Export the records again if a `.bib` file made
+  by an earlier release has such a DOI.
+- `to_bibtex()` gives a valid entry for a title or abstract with an unpaired
+  brace, where BibTeX lost the fields after it and biber stopped. It braces a
+  group's name that holds the word 'and', where BibTeX read two authors, and
+  gives every entry its own citation key, where records without a year could
+  share one and BibTeX dropped the second.
+- `scopus_combine()` de-duplicates records that have a DOI column or an
+  identifier column alone, where it stopped with a `KeyError`.
+- The app says that a harvest may be incomplete only when a cell holds fewer
+  records than the API reports for it, where any warning of the package's own
+  led to it. A note above the records says so while they are on screen.
+- With NiceGUI 3 or later, a tab that loses its connection for a moment keeps
+  its harvest and its checkpoints, where the harvest stopped and the
+  checkpoints were deleted.
+- The app sends the InstToken that your pybliometrics configuration pairs with
+  the pasted key, where it searched without it.
+- In the app, the note that a demo comparison's counts are illustrative follows
+  the mode the comparison ran in, where switching Demo mode on the way removed
+  it or put it under real counts. Check plan drops its answer when the plan has
+  changed in the meantime, where it showed the count of the earlier plan.
+- The script the app writes saves the comparison to `scopus-comparison.csv` and
+  plots it only when there is a share to draw, where it saved nothing and ended
+  in an error for a search that matched nothing.
+- `fetch_plan()` repeats the warning about a cell with fewer records than the
+  API reported when it serves that cell from its checkpoint, and names the file
+  to delete to fetch it again, where it served the cell without a word.
+  `scopus_abstract()` does the same for a short reference list.
+- `fetch_plan()` records the arguments that filter the search, such as `subj`,
+  in each manifest, and refetches a checkpoint fetched with others, where it
+  served it without a warning. A 0.4.0 checkpoint fetched with a filter cannot
+  be recognised, so fetch such a harvest again.
+- `fetch_plan()` keeps the records of a reply that holds an empty page, a
+  missing citation count or a single bare entry, where an error of
+  pybliometrics' ended the harvest. A reply that cannot be read names its cell.
+- `fetch_plan()` keeps `year` and `citations` numeric when a year has no
+  records, and `to_records()` gives `Int64` when a value is missing, where both
+  gave `object` columns that `nlargest()` refuses.
+- `to_records()` reads a cover date sent as a bare object, where it gave no
+  date.
+- `fetch_plan()` keeps a title or an issue that reads 'null', 'None', 'n/a' or
+  'NA' in a CSV checkpoint, where it read it as missing on resume.
+- `scopus_count()` and `scopus_intersections()` take years as a NumPy array or
+  a pandas Series, and `scopus_abstract()` takes one `include` name as a
+  string, where they raised an error.
+- The plotting functions give a new figure a constrained layout, so that a
+  plain `savefig()` keeps labels, notes and long row names whole, where it cut
+  them off. Calling `plt.tight_layout()` on such a figure now gives a
+  matplotlib warning.
+- `plot_comparison()` wraps long names and a long reference and fits its legend
+  to the axes, where long names ran off the page. It labels each share tick
+  with its own value, where ticks at 2.5 and 12.5 read 2% and 12%.
+- `plot_comparison()` and `plot_trend()` mark whole years, and give a single
+  year an axis one year wide, where they marked half-years or an axis from 1900
+  to 2150. They write 2019 and 2020 in full, where the axis read -1 and 0 beside
+  '+2.02e3'. `plot_trend()` and `plot_top()` mark whole counts.
+- `plot_comparison()` tells a missing count from a year without reference
+  records in its caption, and `plot_trend()` names a year without a count below
+  the axis, where the gap had no explanation.
+- `scopus_combine()` keeps the further arguments of the merged harvests, such
+  as `subj="COMP"`, and the search record names them, or says that they differ,
+  where it said that no subject limit was applied.
+- The search record of a merged harvest says under PRISMA-S items 8 and 9 that
+  the year limits are in the search expression, where it called every limit
+  unrecorded.
+- `compare_topics()` takes its years from a generator, where it returned an
+  empty comparison without a word.
+- `plot_scopus_intersections()` places its legend in the lower right corner,
+  where it covered the line of the top row, and breaks its title beside long
+  row names, which matplotlib 3.5 cut off.
+- `year_counts()` records whether records have been taken out of the set, and
+  `plot_trend()` then says so below the axis, since a year that was filtered
+  out is drawn as zero.
+
 ### Changed
 
 - In demo mode, the script the app writes says that it runs the search set up
@@ -20,6 +126,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   where it said that the key stays local.
 - The example of `scopus_search_report()` and the plans and quota guide record
   the installed version of scopusflow, where they recorded 0.3.0.
+- The docstrings of `scopus_count()` and `fetch_plan()` say that a reply
+  without a total counts as 0 matches, as pybliometrics reads it, where the R
+  twin gives `NA`.
 
 ## [0.4.0] - 2026-11-22
 

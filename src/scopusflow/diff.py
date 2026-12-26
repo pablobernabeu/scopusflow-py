@@ -6,8 +6,10 @@ import re
 
 import pandas as pd
 
-_RESOLVER = re.compile(r"^\s*(https?://)?(www\.)?(dx\.)?doi\.org/", re.IGNORECASE)
-_DOI_LABEL = re.compile(r"^\s*doi:\s*", re.IGNORECASE)
+from .io import _found_columns
+
+_RESOLVER = re.compile(r"^(https?://)?(www\.)?(dx\.)?doi\.org/", re.IGNORECASE)
+_DOI_LABEL = re.compile(r"^doi:", re.IGNORECASE)
 
 #: The statuses of :func:`diff_dois`, in the order its rows are sorted.
 _DOI_STATUSES = ("added", "removed", "unchanged")
@@ -28,7 +30,12 @@ def _missing(value) -> bool:
 def _clean_one(d) -> str | None:
     """One DOI without its whitespace and resolver prefix, or ``None`` when it
     is missing or empty once cleaned. ``scopus_combine`` keys each record on it,
-    so it keeps one value per record where :func:`_clean` drops the gaps."""
+    so it keeps one value per record where :func:`_clean` drops the gaps.
+
+    The resolver and the ``doi:`` label are removed until neither is left, since
+    a reference list writes both (``doi: https://doi.org/10.1/x``). The R twin
+    cleans a DOI the same way, and both are held to
+    ``tests/fixtures/doi-forms.json``."""
     # A record with no DOI has none whichever way the gap is spelled. A
     # nullable string column yields pd.NA, where an ordinary one would give a
     # float NaN, and str(pd.NA) is the literal "<NA>", which would otherwise be
@@ -36,8 +43,10 @@ def _clean_one(d) -> str | None:
     # pd.isna from returning an array when an element is itself array-like.
     if _missing(d):
         return None
-    s = _RESOLVER.sub("", str(d).strip())
-    s = _DOI_LABEL.sub("", s).strip()
+    s, before = str(d).strip(), None
+    while s != before:
+        before = s
+        s = _DOI_LABEL.sub("", _RESOLVER.sub("", s).strip()).strip()
     return s or None
 
 
@@ -45,24 +54,30 @@ def _clean(dois) -> list[str]:
     return [s for s in map(_clean_one, dois) if s is not None]
 
 
-def _as_dois(x) -> list[str]:
-    if isinstance(x, pd.DataFrame) and "doi" in x.columns:
+def _as_dois(x, name: str) -> list:
+    """The DOIs of a record frame, of an iterable of DOIs or of one string.
+    ``name`` is the caller's own argument, which the error names."""
+    if isinstance(x, pd.DataFrame):
+        if "doi" not in x.columns:
+            raise ValueError(f"{name} must have a doi column. {_found_columns(x.columns)}")
         return x["doi"].tolist()
-    return list(x)
+    return [x] if isinstance(x, str) else list(x)
 
 
 def extract_dois(records, dedupe: bool = True) -> list[str]:
     """Extract cleaned DOIs, optionally de-duplicated, from records or a list.
 
-    ``records`` is a record frame, whose ``doi`` column is read, or any
-    iterable of DOIs. Each DOI is stripped of surrounding whitespace, of a
+    ``records`` is a record frame, whose ``doi`` column is read, any iterable
+    of DOIs or one DOI as a string. A frame without a ``doi`` column raises
+    ``ValueError``. Each DOI is stripped of surrounding whitespace, of a
     resolver prefix such as ``https://doi.org/`` or ``http://dx.doi.org/`` and
-    of a leading ``doi:`` label, and a missing or empty one is dropped. With
+    of a leading ``doi:`` label, also where one follows the other
+    (``doi: https://doi.org/``), and a missing or empty one is dropped. With
     ``dedupe`` (the default), a DOI that repeats an earlier one, ignoring case,
     is dropped, so the first spelling is kept. Returns a list of strings, in
     the order and the case the DOIs came in.
     """
-    dois = _clean(_as_dois(records))
+    dois = _clean(_as_dois(records, "records"))
     if not dedupe:
         return dois
     seen: set[str] = set()
@@ -88,8 +103,8 @@ def diff_dois(old, new) -> pd.DataFrame:
     Parameters
     ----------
     old, new:
-        Record frames or lists of DOIs, the earlier (``old``) and the later
-        (``new``) retrieval.
+        Record frames with a ``doi`` column or lists of DOIs, the earlier
+        (``old``) and the later (``new``) retrieval.
 
     Returns
     -------
@@ -103,6 +118,11 @@ def diff_dois(old, new) -> pd.DataFrame:
         count the records (or list entries) on each side that had no DOI and
         so were not compared.
 
+    Raises
+    ------
+    ValueError
+        When ``old`` or ``new`` is a frame without a ``doi`` column.
+
     References
     ----------
     Gorraiz, J., Melero-Fuentes, D., Gumpenberger, C., & Valderrama-Zurián,
@@ -110,7 +130,7 @@ def diff_dois(old, new) -> pd.DataFrame:
     Science and Scopus. *Journal of Informetrics*, *10*(1), 98–109.
     https://doi.org/10.1016/j.joi.2015.11.008
     """
-    old_raw, new_raw = _as_dois(old), _as_dois(new)
+    old_raw, new_raw = _as_dois(old, "old"), _as_dois(new, "new")
     old_d, new_d = extract_dois(old_raw), extract_dois(new_raw)
     old_keys = {d.lower() for d in old_d}
     new_keys = {d.lower() for d in new_d}

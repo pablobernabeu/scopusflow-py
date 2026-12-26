@@ -29,8 +29,8 @@ def out(x):
 
 def show():
     plt.gcf().set_size_inches(7.2, 3.8)
-    plt.tight_layout()
-    plt.gcf().canvas.draw()  # let the label de-collision settle before saving
+    # Fit the layout to the size, and let the label de-collision settle, before saving.
+    plt.gcf().canvas.draw()
     buffer = StringIO()
     # Transparent so the page background shows through in both colour schemes;
     # matplotlib otherwise paints an opaque white figure and axes patch.

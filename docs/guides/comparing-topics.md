@@ -32,8 +32,8 @@ def out(x):
 
 def show():
     plt.gcf().set_size_inches(8, 4.2)
-    plt.tight_layout()
-    plt.gcf().canvas.draw()  # let the label de-collision settle before saving
+    # Fit the layout to the size, and let the label de-collision settle, before saving.
+    plt.gcf().canvas.draw()
     buffer = StringIO()
     # Transparent so the page background shows through in both colour schemes;
     # matplotlib otherwise paints an opaque white figure and axes patch.
@@ -218,7 +218,7 @@ ax = sf.plot_comparison(cmp_many, legend_inside=True)
 show()
 ```
 
-The legend has taken the top-left corner, which the rising lines leave free, and has split into two columns because there are more than eight topics. The corner has to accommodate names of this length, and short placeholder names would make the fit look better than it is. The fit is therefore worth checking against real topic names.
+The legend has taken the top-left corner, which the rising lines leave free, and has split into two columns because there are more than eight topics. The corner has to accommodate names of this length, and short placeholder names would make the fit look better than it is. The fit is therefore worth checking against real topic names. Names too long to stand side by side are listed in one column, and a name wider than the axes is wrapped.
 
 ## Reading the result as a table
 

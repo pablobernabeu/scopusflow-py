@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 
 import pandas as pd
 
-from ._provenance import as_datetime, as_plan, cell_totals_frame
+from ._provenance import as_datetime, as_plan, cell_totals_frame, records_retrieved
 from .plan import SearchPlan
 
 __all__ = ["SearchReport", "scopus_search_report"]
@@ -110,8 +110,11 @@ class SearchReport:
     stopped before its last cell, ``not_run`` lists the cells it never reached
     and ``years_run`` the years of those it ran. ``dedupe_rule`` and
     ``doi_conflicts`` are the rule
-    [`scopus_combine`][scopusflow.combine.scopus_combine] matched records by
-    and the DOIs it left shared across identifiers.
+    [`scopus_combine`][scopusflow.combine.scopus_combine] matched records by,
+    or a list of the rules where merges differed, and the DOIs it left shared
+    across identifiers. ``request_args`` holds the further arguments
+    [`fetch_plan`][scopusflow.fetch.fetch_plan] sent with every request, or a
+    list of them where merged searches differed.
 
     ``query``, ``field``, ``view``, ``page_size`` and ``partition`` are the
     plan's, and ``n_cells`` is the number of its cells. ``expression`` lists
@@ -121,7 +124,8 @@ class SearchReport:
     ``"2015 to 2024"``. ``paging`` is the harvest's paging mode, ``"cursor"``
     or ``"offset"``, and ``version`` the scopusflow version that retrieved it,
     or the comma-separated versions when there were several. ``n_records``
-    counts the records and ``n_with_doi`` those with a DOI. ``reported_total``
+    counts the records in the set, ``n_retrieved`` those the search retrieved
+    and ``n_with_doi`` those in the set with a DOI. ``reported_total``
     is the sum of the totals the API reported, given only when every cell
     reported one, and ``cells_reported`` is how many cells did.
     ``records_combined``, ``duplicates_removed`` and ``deduplicated`` are the
@@ -149,6 +153,7 @@ class SearchReport:
     searched_until: datetime | None = None
     version: str | None = None
     n_records: int | None = None
+    n_retrieved: int | None = None
     n_with_doi: int | None = None
     reported_total: int | None = None
     cells_reported: int = 0
@@ -159,8 +164,9 @@ class SearchReport:
     records_combined: int | None = None
     duplicates_removed: int | None = None
     deduplicated: bool | None = None
-    dedupe_rule: str | None = None
+    dedupe_rule: str | list[str | None] | None = None
     doi_conflicts: int | None = None
+    request_args: dict | list = dataclass_field(default_factory=dict)
     snippet: str | None = None
     prisma: pd.DataFrame = dataclass_field(default_factory=pd.DataFrame)
 
@@ -204,7 +210,11 @@ def scopus_search_report(x, plan: SearchPlan | None = None, file=None) -> Search
     would claim years no cell searched. The number of records the API reported
     as matching is the per-cell accounting in ``cell_totals``, or, for a set
     from a single search, its ``total_results``, never an inference from the
-    number of rows. The duplicates removed are those that
+    number of rows. The number retrieved is likewise what the cells or the merge
+    recorded, so a set can be filtered before it is reported. The record then
+    also says how many records the set holds. Where records were taken out of a
+    set before it was merged, the number retrieved is unrecorded, so merge first
+    and filter afterwards. The duplicates removed are those that
     [`scopus_combine`][scopusflow.combine.scopus_combine] recorded, matched by
     the rule it recorded. Where an attribute is absent, as it is for a frame
     read back from CSV, for the bundled corpus and for a harvest with a cell
@@ -347,6 +357,12 @@ def _build(records, plan) -> SearchReport:
         version = ", ".join(str(v) for v in version)
 
     paging = records.attrs.get("paging") if records is not None else None
+    # Arguments fetch_plan() was given beside the plan. A page size among them
+    # replaced the plan's.
+    extra = (records.attrs.get("request_args") if records is not None else None) or {}
+    extra = [dict(a) for a in extra] if isinstance(extra, list) else dict(extra)
+    count = _whole(extra.pop("count", None)) if isinstance(extra, dict) else None
+    page_size = count or (plan.page_size if plan is not None else None)
     # The years of the cells a stopped harvest ran, read from their limits as
     # the years of the plan are.
     years_run = (_years(cells.loc[[c not in stoppage.not_run for c in cells["cell"]]])
@@ -356,7 +372,7 @@ def _build(records, plan) -> SearchReport:
         field=plan.field if plan is not None else None,
         expression=_expression(records, plan),
         view=plan.view if plan is not None else None,
-        page_size=int(plan.page_size) if plan is not None else None,
+        page_size=int(page_size) if plan is not None else None,
         paging=paging,
         max_results=_cap(records),
         partition=plan.partition if plan is not None else None,
@@ -368,6 +384,7 @@ def _build(records, plan) -> SearchReport:
         searched_until=until,
         version=str(version) if version is not None else None,
         n_records=len(records) if records is not None else None,
+        n_retrieved=records_retrieved(records) if records is not None else None,
         n_with_doi=int(records["doi"].notna().sum()) if records is not None else None,
         reported_total=total,
         cells_reported=n_reported,
@@ -380,7 +397,8 @@ def _build(records, plan) -> SearchReport:
         deduplicated=bool(combined["deduplicated"]) if combined else None,
         dedupe_rule=_rule(combined),
         doi_conflicts=_combined(combined, "doi_conflicts"),
-        snippet=_snippet(plan, paging),
+        request_args=extra,
+        snippet=_snippet(plan, paging, count, extra),
     )
     report.prisma = _prisma(report)
     return report
@@ -479,11 +497,12 @@ def _cells(records, plan, joined: bool = False) -> pd.DataFrame:
     A plan supplies the cells and their year limits. The counts come from the
     ``cell_totals`` attribute ``fetch_plan`` records, and stay missing when the
     frame never carried one (a CSV round trip, the bundled corpus, a frame
-    assembled by hand). A frame from a single search carries no cell counts,
-    only its own total, so a plan with one cell, which stands for that search,
-    takes the frame's figures, as in the R twin. A harvest stopped part-way
-    recorded only the cells it ran. When ``joined`` says the plan is the one it
-    ran (see :func:`_stop`), those cells take their counts and the rest stay
+    assembled by hand). A merged frame, or one from a single search of the R
+    twin's 0.5.0 or earlier, carries no cell counts, so a plan with one cell,
+    which stands for that search, takes the frame's figures, as in the R twin.
+    A harvest stopped part-way recorded only the cells it ran. When ``joined``
+    says the plan is the one it ran (see :func:`_stop`), those cells take their
+    counts and the rest stay
     missing, to be read as not run. Without a plan the whole retrieval is
     treated as one cell, so the rest of the module has a single shape to
     render.
@@ -512,13 +531,13 @@ def _cells(records, plan, joined: bool = False) -> pd.DataFrame:
             out["n_records"] = n_records
             out["reported_total"] = reported
         elif len(out) == 1 and records is not None:
-            out["n_records"] = [len(records)]
+            out["n_records"] = [records_retrieved(records)]
             out["reported_total"] = [records.attrs.get("total_results")]
         return out
     if records is not None:
         total = records.attrs.get("total_results")
         return pd.DataFrame({
-            "cell": [1], "limit": [None], "n_records": [len(records)],
+            "cell": [1], "limit": [None], "n_records": [records_retrieved(records)],
             "reported_total": [total],
         })
     return pd.DataFrame(columns=["cell", "limit", "n_records", "reported_total"])
@@ -632,10 +651,15 @@ def _combined(combined, key: str) -> int | None:
 _DEDUPE_RULES = ("id_or_shared_doi", "id_or_doi", "id_then_doi")
 
 
-def _rule(combined) -> str | None:
+def _rule(combined) -> str | list[str | None] | None:
     """The de-duplication rule a merge recorded, or ``None`` where it recorded
-    none, or one this version does not know."""
+    none, or one this version does not know. Merges of merged sets can record a
+    list of several, with ``None`` last where the last merge kept every row."""
     rule = combined.get("rule") if combined else None
+    if isinstance(rule, (list, tuple)):
+        rules = list(rule)
+        known = rules and rules[0] is not None and set(rules) <= {*_DEDUPE_RULES, None}
+        return rules if known else None
     return rule if isinstance(rule, str) and rule in _DEDUPE_RULES else None
 
 
@@ -645,33 +669,45 @@ def _dedupe_note(x: SearchReport) -> str:
 
     A set that records no rule is worded under ``"id_then_doi"``, the rule of
     the R twin's 0.4.0, whose merges recorded none, so that it reads as the R
-    twin's record of such a set does. Where records with different identifiers
+    twin's record of such a set does. Merges under different rules name each of
+    them, since no one rule describes the set, and a last merge that kept every
+    row may have left duplicates. Where records with different identifiers
     share a DOI, the count is given, so that the reviewer knows how many to
     check by hand. The R twin's ``scopus_report_dedupe_note()`` words it
     identically.
     """
-    rule = x.dedupe_rule or "id_then_doi"
-    how = {
+    rules = x.dedupe_rule or "id_then_doi"
+    rules = [rules] if isinstance(rules, str) else rules
+    words = {
         "id_or_shared_doi": ("matched on a shared Scopus identifier, or on a shared DOI "
-                             "where one record lacks an identifier."),
+                             "where one record lacks an identifier"),
         "id_or_doi": ("matched on a shared Scopus identifier or a shared DOI, even "
-                      "where the identifiers differ."),
-        "id_then_doi": "matched on the Scopus identifier and failing that the DOI.",
-    }[rule]
+                      "where the identifiers differ"),
+        "id_then_doi": "matched on the Scopus identifier and failing that the DOI",
+    }
+    how = [words[rule] for rule in rules if rule is not None]
+    several = "in merges under different rules: " if len(how) > 1 else ""
     note = (f"{_count(x.duplicates_removed)} duplicate records removed by "
-            f"scopus_combine() from {_count(x.records_combined)} combined, {how}")
+            f"scopus_combine() from {_count(x.records_combined)} combined, "
+            f"{several}{'; '.join(how)}.")
+    if None in rules:
+        note += (" The last merge kept every record, so duplicates between its sets "
+                 "may remain.")
     conflicts = x.doi_conflicts
     if conflicts is None or conflicts < 1:
         return note
     noun = "DOI" if conflicts == 1 else "DOIs"
-    if rule == "id_or_doi":
+    if len(how) > 1:
+        return (f"{note} Records with different Scopus identifiers share "
+                f"{_count(conflicts)} {noun}.")
+    if "id_or_doi" in rules:
         return (f"{note} Records with different Scopus identifiers were merged "
                 f"under {_count(conflicts)} shared {noun}.")
     return (f"{note} Records with different Scopus identifiers that share a DOI "
             f"were kept, which leaves {_count(conflicts)} {noun} to check by hand.")
 
 
-def _snippet(plan, paging=None) -> str | None:
+def _snippet(plan, paging=None, count=None, request_args=None) -> str | None:
     """The runnable reproduction.
 
     Built from what the plan records, so that running it returns a plan equal to
@@ -681,7 +717,10 @@ def _snippet(plan, paging=None) -> str | None:
     cursor unless told otherwise, so a harvest the records say was paged by
     offset is reproduced with ``cursor=False``. ``fetch_plan()`` takes no cap
     on records per cell, so a cap recorded on the frame, which the R twin's
-    snippet passes, is left out here, where it would not run.
+    snippet passes, is left out here, where it would not run. ``count`` and
+    ``request_args`` are the page size and the further arguments the harvest was
+    given beside the plan. No one call sends the different arguments of merged
+    searches, which item 9 names, so they are left out.
     """
     if plan is None:
         return None
@@ -702,8 +741,15 @@ def _snippet(plan, paging=None) -> str | None:
         f"    partition={json.dumps(plan.partition)},",
     ]
     body = "\n".join(args)
-    fetch = ("records = sf.fetch_plan(plan, cursor=False)" if paging == "offset"
-             else "records = sf.fetch_plan(plan)")
+    passed = ["plan"]
+    if paging == "offset":
+        passed.append("cursor=False")
+    if count:
+        passed.append(f"count={count}")
+    passed += [f"{name}={json.dumps(value) if isinstance(value, str) else repr(value)}"
+               for name, value in
+               (request_args if isinstance(request_args, dict) else {}).items()]
+    fetch = f"records = sf.fetch_plan({', '.join(passed)})"
     return (
         "import scopusflow as sf\n"
         "\n"
@@ -711,6 +757,33 @@ def _snippet(plan, paging=None) -> str | None:
         "\n"
         f"{fetch}"
     )
+
+
+def _request_sentence(x: SearchReport) -> str | None:
+    """The further arguments as item 9 and the paragraph state them. ``None``
+    where there were none."""
+    if not x.request_args:
+        return None
+
+    def named(args):
+        return ", ".join(f"{name}={value!r}" for name, value in args.items())
+
+    if isinstance(x.request_args, list):
+        sent = [named(args) for args in x.request_args if args]
+        listed = " or ".join(sent)
+        # A set that records no argument was sent none or lost the record.
+        if len(sent) < len(x.request_args):
+            return (f"Some of the merged searches carried further arguments ({listed}), "
+                    "and the others record none.")
+        return ("The requests of the merged searches carried different arguments: "
+                f"{listed}.")
+    return f"Every request also carried {named(x.request_args)}."
+
+
+def _year_in_expression(x: SearchReport) -> bool:
+    """Whether every expression names its own year limit, as those of a harvest
+    do in the records it returned."""
+    return bool(x.expression) and all("PUBYEAR" in q for q in x.expression)
 
 
 def _prisma(x: SearchReport) -> pd.DataFrame:
@@ -746,6 +819,9 @@ def _prisma(x: SearchReport) -> pd.DataFrame:
     # strategy is not here.
     if not x.expression:
         notes[7] = "The exact strategy, which this set does not record."
+    elif x.partition is None and _year_in_expression(x):
+        notes[7] = ("The search expression is recorded, its year limits included, "
+                    "but no plan records any other limit.")
     elif x.partition is None:
         notes[7] = ("The search expression is recorded, but no plan records the "
                     "limits it was sent with.")
@@ -760,7 +836,8 @@ def _prisma(x: SearchReport) -> pd.DataFrame:
         own = ("scopusflow applies no document type, language or subject area "
                "limit of its own.")
         clause = _stop_clause(x)
-        extra = [s for s in (_cap_sentence(x), clause and clause + ".") if s]
+        extra = [s for s in (_request_sentence(x), _cap_sentence(x),
+                             clause and clause + ".") if s]
         if x.years is not None:
             notes[8] = " ".join([f"Publication years {x.years}.", *extra, own])
         elif extra:
@@ -770,7 +847,12 @@ def _prisma(x: SearchReport) -> pd.DataFrame:
                         "document type, language or subject area limit of its own.")
         supplied.add(9)
     else:
-        notes[8] = "Any limit applied to the search, which this set does not record."
+        known = [s for s in (
+            _year_in_expression(x) and "The year limits are in the search expression.",
+            _request_sentence(x)) if s]
+        notes[8] = " ".join([
+            *known, f"Any {'other ' if known else ''}limit applied to the search, which "
+                    "this set does not record."])
 
     notes[9] = ("Any published or validated search filter used, and where it came "
                 "from. scopusflow applies none of its own.")
@@ -796,16 +878,20 @@ def _prisma(x: SearchReport) -> pd.DataFrame:
     notes[13] = "Whether the strategy was peer reviewed, and by whom."
 
     if x.n_records is not None:
-        if x.stopped_early:
-            notes[14] = (f"{_count(x.n_records)} records retrieved from Scopus "
+        if x.n_retrieved is None:
+            notes[14] = ("The number of records identified, which this set does not "
+                         f"record, {_FILTERED}.")
+        elif x.stopped_early:
+            notes[14] = (f"{_count(x.n_retrieved)} records retrieved from Scopus "
                          f"before {_stop_phrase(x)}.")
         elif x.reported_total is None:
-            notes[14] = (f"{_count(x.n_records)} records retrieved from Scopus. The "
+            notes[14] = (f"{_count(x.n_retrieved)} records retrieved from Scopus. The "
                          "API's own count of matching records is unrecorded.")
         else:
-            notes[14] = (f"{_count(x.n_records)} records retrieved from Scopus, of "
+            notes[14] = (f"{_count(x.n_retrieved)} records retrieved from Scopus, of "
                          f"{_count(x.reported_total)} the API reported as matching.")
-        supplied.add(15)
+        if x.n_retrieved is not None:
+            supplied.add(15)
     else:
         notes[14] = ("The number of records identified, which this plan has not "
                      "been run to produce.")
@@ -834,6 +920,26 @@ def _prisma(x: SearchReport) -> pd.DataFrame:
 
 def _was_run(x: SearchReport) -> bool:
     return x.n_records is not None
+
+
+#: Why a merged set can lack the number of records its searches retrieved.
+_FILTERED = "since records had been taken out of a set before it was merged"
+
+
+def _taken_out(x: SearchReport) -> int:
+    """How many records have been taken out of the set, other than as
+    duplicates, since it was retrieved or merged. Zero where the number
+    retrieved is unrecorded, since nothing can then be counted."""
+    if x.n_retrieved is None:
+        return 0
+    duplicates = (x.duplicates_removed or 0) if x.deduplicated else 0
+    return max(0, x.n_retrieved - x.n_records - duplicates)
+
+
+def _differs(x: SearchReport) -> bool:
+    """Whether the set holds other than the number of records retrieved, or may
+    do, so that the record has to give the two counts apart."""
+    return _was_run(x) and x.n_retrieved != x.n_records
 
 
 def _cells_text(n: int) -> str:
@@ -915,8 +1021,8 @@ def _cap_paragraph(x: SearchReport) -> str | None:
         return _cap_sentence(x)
     cap = _count(x.max_results)
     capped, short = _cap_counts(x)
-    if (x.reported_total is not None and x.n_records < x.reported_total
-            and capped == short):
+    if (x.reported_total is not None and x.n_retrieved is not None
+            and x.n_retrieved < x.reported_total and capped == short):
         return f"Records per cell were capped at {cap}, which accounts for the whole shortfall."
     return (f"Records per cell were capped at {cap}, and {_count(capped)} of "
             f"{_cells_text(len(x.cells) - len(x.not_run))} stopped at that cap.")
@@ -941,6 +1047,8 @@ def _pairs(x: SearchReport) -> list[tuple[str, str]]:
         years = x.years
     elif x.partition is not None:
         years = "no year limit was applied"
+    elif _year_in_expression(x):
+        years = "as the search expression gives them"
     else:
         years = "unrecorded"
     if x.partition is None:
@@ -965,7 +1073,21 @@ def _pairs(x: SearchReport) -> list[tuple[str, str]]:
         searched = "unrecorded, this set does not carry the time it was retrieved"
     software = f"scopusflow {x.version}" if x.version else "unrecorded"
 
-    retrieved = _count(x.n_records) if run else "none, this plan has not been run"
+    if not run:
+        retrieved = "none, this plan has not been run"
+    elif x.n_retrieved is None:
+        retrieved = f"unrecorded, {_FILTERED}"
+    else:
+        retrieved = _count(x.n_retrieved)
+    # A set that holds other than what was retrieved says so on a line of its own.
+    in_set = []
+    if _differs(x):
+        held = _count(x.n_records)
+        taken_out = _taken_out(x)
+        if taken_out:
+            held += (f", after {_count(taken_out)} {'was' if taken_out == 1 else 'were'} "
+                     "taken out")
+        in_set = [("Records in the set", held)]
     missing = len(x.cells) - x.cells_reported
     # The cells a stopped harvest never reached were never counted, which is
     # not the same as a count that failed to travel.
@@ -992,15 +1114,15 @@ def _pairs(x: SearchReport) -> list[tuple[str, str]]:
         completeness = _NOT_RUN
     elif stopped:
         completeness = f"incomplete, {_stop_phrase(x)}"
-    elif x.reported_total is None:
+    elif x.reported_total is None or x.n_retrieved is None:
         completeness = ("unrecorded, since the number of records the API reported "
                         "as matching is not known")
         if capped:
             completeness += f", and {capped_cells}"
-    elif x.n_records >= x.reported_total:
+    elif x.n_retrieved >= x.reported_total:
         completeness = "every record the API reported as matching was retrieved"
     else:
-        completeness = (f"{_count(x.n_records)} of the {_count(x.reported_total)} "
+        completeness = (f"{_count(x.n_retrieved)} of the {_count(x.reported_total)} "
                         "records reported as matching were retrieved")
         if capped and capped == short:
             completeness += (", a shortfall due to the requested cap of "
@@ -1018,7 +1140,12 @@ def _pairs(x: SearchReport) -> list[tuple[str, str]]:
     else:
         duplicates = "unrecorded, no de-duplication step was recorded for this set"
 
-    doi = (f"{_count(x.n_with_doi)} of {_count(x.n_records)}" if run else _NOT_RUN)
+    if not run:
+        doi = _NOT_RUN
+    elif _differs(x):
+        doi = f"{_count(x.n_with_doi)} of the {_count(x.n_records)} in the set"
+    else:
+        doi = f"{_count(x.n_with_doi)} of {_count(x.n_records)}"
 
     return [
         ("Database", f"{x.database}, on the {x.platform}"),
@@ -1032,6 +1159,7 @@ def _pairs(x: SearchReport) -> list[tuple[str, str]]:
         ("Date searched", searched),
         ("Software", software),
         ("Records retrieved", retrieved),
+        *in_set,
         ("Records reported as matching", reported),
         ("Completeness", completeness),
         ("Duplicates removed", duplicates),
@@ -1105,23 +1233,28 @@ def _identification(x: SearchReport) -> list[tuple[str, str]]:
     screening.
 
     Identification is counted before duplicates are taken out, so where a merge
-    recorded how many records went into it, that is the figure. Giving the
-    surviving row count instead would put two numbers in the box that cannot
-    both be right: the diagram subtracts the duplicates removed from the records
+    recorded how many records went into it, that is the figure, and where the
+    set has been filtered since, what its cells retrieved. Giving the surviving
+    row count instead would put two numbers in the box that cannot both be
+    right: the diagram subtracts the duplicates removed from the records
     identified to get the records screened, and 138 identified less 11 removed
     is not the 138 rows the set holds.
     """
     run = _was_run(x)
     if not run:
         identified = _NOT_RUN
+    elif x.n_retrieved is None:
+        identified = f"unrecorded, {_FILTERED}"
     elif x.records_combined is not None:
         identified = _count(x.records_combined)
     else:
-        identified = _count(x.n_records)
+        identified = _count(x.n_retrieved)
     if not run:
         removed = _NOT_RUN
     elif x.deduplicated and x.duplicates_removed is not None:
         removed = _count(x.duplicates_removed)
+        if x.n_retrieved is None:
+            removed += " in the merges this set records"
     elif x.deduplicated is False:
         removed = "none, the sets were combined without de-duplication"
     else:
@@ -1230,6 +1363,9 @@ def _render_paragraph(x: SearchReport) -> str:
     elif x.partition is not None:
         sentences.append(f"The search expression {verb} {expression}, with no "
                          "year limit.")
+    elif _year_in_expression(x):
+        sentences.append(f"The search expression {verb} {expression}, year limits "
+                         "included.")
     else:
         sentences.append(f"The search expression {verb} {expression}, and its year "
                          "limit is unrecorded.")
@@ -1268,32 +1404,40 @@ def _render_paragraph(x: SearchReport) -> str:
         else:
             how += ", and the view and page size of the retrieval are unrecorded."
         sentences.append(how)
+    requests = _request_sentence(x)
+    if requests:
+        sentences.append(requests)
 
     if run:
         # How far a stopped harvest got comes before what it retrieved, which
         # then needs no word on completeness.
         if stopped:
             sentences.append(f"{_stop_clause(x)}, so the harvest is incomplete.")
-            sentences.append(f"The search retrieved {_count(x.n_records)} records.")
-        elif x.reported_total is not None and x.n_records >= x.reported_total:
+        if x.n_retrieved is None:
             sentences.append(
-                f"The search retrieved {_count(x.n_records)} records, matching the "
+                f"How many records the search retrieved is unrecorded, {_FILTERED}, "
+                "so the harvest cannot be shown to be complete.")
+        elif stopped:
+            sentences.append(f"The search retrieved {_count(x.n_retrieved)} records.")
+        elif x.reported_total is not None and x.n_retrieved >= x.reported_total:
+            sentences.append(
+                f"The search retrieved {_count(x.n_retrieved)} records, matching the "
                 f"{_count(x.reported_total)} the API reported, so every reported "
                 "record was retrieved.")
         elif x.reported_total is not None:
             sentences.append(
-                f"The search retrieved {_count(x.n_records)} records of the "
+                f"The search retrieved {_count(x.n_retrieved)} records of the "
                 f"{_count(x.reported_total)} the API reported as matching, so the "
                 "harvest is incomplete.")
         elif x.cells_reported > 0:
             sentences.append(
-                f"The search retrieved {_count(x.n_records)} records. The API's "
+                f"The search retrieved {_count(x.n_retrieved)} records. The API's "
                 "count of matching records is missing for "
                 f"{_count(len(x.cells) - x.cells_reported)} of the "
                 f"{_count(len(x.cells))} cells, so no overall total is given.")
         else:
             sentences.append(
-                f"The search retrieved {_count(x.n_records)} records. The API's own "
+                f"The search retrieved {_count(x.n_retrieved)} records. The API's own "
                 "count of matching records was not recorded, so the harvest cannot "
                 "be shown to be complete.")
         cap = _cap_paragraph(x)
@@ -1301,8 +1445,10 @@ def _render_paragraph(x: SearchReport) -> str:
             sentences.append(cap)
         # Named outright. "Of these" would, in the branches above, end up next
         # to the cells or the matching records and so point at the wrong noun.
-        sentences.append(
-            f"Of the records retrieved, {_count(x.n_with_doi)} carry a DOI.")
+        differs = _differs(x)
+        if not differs:
+            sentences.append(
+                f"Of the records retrieved, {_count(x.n_with_doi)} carry a DOI.")
         if x.deduplicated and x.duplicates_removed is not None:
             sentences.append(
                 f"De-duplication removed {_count(x.duplicates_removed)} records "
@@ -1311,6 +1457,19 @@ def _render_paragraph(x: SearchReport) -> str:
             sentences.append("The retrievals were combined without de-duplication.")
         else:
             sentences.append("No de-duplication step was recorded for this set.")
+        # The records a set holds come after what was removed from it.
+        taken_out = _taken_out(x)
+        if differs and taken_out:
+            since = "retrieval" if x.records_combined is None else "merge"
+            sentences.append(
+                f"Since the {since}, {_count(taken_out)} "
+                f"{'record has' if taken_out == 1 else 'records have'} been taken out "
+                f"of the set, which leaves {_count(x.n_records)}. Of these, "
+                f"{_count(x.n_with_doi)} carry a DOI.")
+        elif differs:
+            sentences.append(
+                f"The set holds {_count(x.n_records)} records, of which "
+                f"{_count(x.n_with_doi)} carry a DOI.")
         sentences.append(
             f"The search was run with scopusflow {x.version}." if x.version
             else "The version of scopusflow that produced this set is unrecorded.")

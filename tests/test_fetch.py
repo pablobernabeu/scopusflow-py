@@ -539,6 +539,49 @@ def test_resuming_a_csv_checkpoint_keeps_identifiers_out_of_float_land(tmp_path)
                 sys.modules[key] = mod
 
 
+#: Text that pandas' own list of missing markers holds.
+_LOOKS_MISSING = ["NA", "null", "None", "n/a", "nan", "NULL"]
+
+
+def test_a_csv_checkpoint_keeps_text_that_looks_missing(monkeypatch, tmp_path):
+    # A title or an issue can be any of these words, and pandas read each back
+    # as missing on resume.
+    records = [{"eid": f"2-s2.0-{i}", "title": text, "issueIdentifier": text}
+               for i, text in enumerate(_LOOKS_MISSING, start=1)]
+    records.append({"eid": "2-s2.0-9"})
+    sent = _counting_search(monkeypatch, records)
+    plan = SearchPlan("x")
+    first = fetch_plan(plan, cache_dir=str(tmp_path), format="csv", fields="extended")
+    again = fetch_plan(plan, cache_dir=str(tmp_path), format="csv", fields="extended")
+    assert len(sent) == 1
+    for harvest in (first, again):
+        assert list(harvest["title"].dropna()) == _LOOKS_MISSING
+        assert list(harvest["issue"].dropna()) == _LOOKS_MISSING
+        assert harvest["doi"].isna().all()
+        assert harvest["citations"].isna().all()
+
+
+def test_a_record_table_read_from_csv_keeps_text_but_reads_the_r_twins_na(tmp_path):
+    # The R twin writes a missing value as NA, which must not come back as the
+    # DOI 'NA'. The other words are kept as text.
+    from scopusflow.io import read_records
+
+    path = tmp_path / "from-r.csv"
+    path.write_text(
+        '"entry_number","scopus_id","doi","title","authors","year","date",'
+        '"publication","citations","query"\n'
+        '1,"1",NA,"null",NA,NA,NA,"None",NA,"x"\n'
+        '2,"2","10.5555/b","n/a",NA,2020,"2020-01-01",NA,3,"x"\n',
+        encoding="utf-8",
+    )
+    table = read_records(path)
+    assert list(table["doi"].isna()) == [True, False]
+    assert list(table["title"]) == ["null", "n/a"]
+    assert list(table["publication"].isna()) == [False, True]
+    assert list(table["year"].isna()) == [True, False]
+    assert table.loc[1, "citations"] == 3
+
+
 def test_fetch_plan_warns_when_a_cell_falls_short_of_the_reported_total(tmp_path):
     # A truncated or failed download arrives as a merely small frame, so the
     # cell's row count is compared against the API's own reported total.
@@ -557,6 +600,38 @@ def test_fetch_plan_warns_when_a_cell_falls_short_of_the_reported_total(tmp_path
                 sys.modules.pop(key, None)
             else:
                 sys.modules[key] = mod
+
+
+def test_a_short_cell_served_from_its_checkpoint_warns_again(monkeypatch, tmp_path):
+    # A checkpoint of 1 record of 10 used to be served as a finished cell,
+    # without a word that nine were missing. It is not fetched again unasked.
+    records = [{"eid": "2-s2.0-1", "doi": "10.1/a"}]
+    sent = _counting_search(monkeypatch, records, total=10)
+    plan = SearchPlan("x", years=[2019], partition="year")
+    with pytest.warns(UserWarning, match="harvest may be incomplete") as first:
+        fetch_plan(plan, cache_dir=str(tmp_path))
+    assert "checkpoint" not in str(first[0].message)
+
+    with pytest.warns(UserWarning, match="harvest may be incomplete") as again:
+        out = fetch_plan(plan, cache_dir=str(tmp_path))
+    assert len(sent) == 1
+    assert len(out) == 1
+    assert out.attrs["total_results"] == 10
+    # The same words as when it was fetched, then the file to delete.
+    checkpoint = next(p for p in tmp_path.iterdir() if p.suffix != ".json")
+    assert str(again[0].message) == (
+        f"{first[0].message} The cell was served from the checkpoint {checkpoint}. "
+        "Delete that file to fetch the cell again."
+    )
+
+    # Deleting the file fetches the cell again.
+    checkpoint.unlink()
+    sent = _counting_search(monkeypatch, records)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        fetch_plan(plan, cache_dir=str(tmp_path))
+        fetch_plan(plan, cache_dir=str(tmp_path))
+    assert len(sent) == 1
 
 
 def test_fetch_plan_is_quiet_when_the_cell_is_complete_or_reports_no_total(tmp_path):
@@ -731,6 +806,66 @@ def test_a_count_given_as_a_numpy_integer_is_recorded_as_a_plain_one(monkeypatch
     assert len(sent) == 1
 
 
+def test_a_checkpoint_answers_only_the_filters_it_was_fetched_with(monkeypatch, tmp_path):
+    # The filter never enters the query, so a filtered cell was served to an
+    # unfiltered harvest, and the reverse, without a word.
+    sent = _counting_search(monkeypatch, [{"eid": "2-s2.0-1", "doi": "10.1/a"}])
+    plan = SearchPlan("graphene", years=[2015])
+
+    def fetch(**kwargs):
+        return fetch_plan(plan, cache_dir=str(tmp_path), **kwargs)
+
+    fetch(subj="COMP")
+    assert _manifest(tmp_path)["request"] == {"subj": "COMP"}
+    with pytest.warns(UserWarning, match=r"different plan \(subj 'COMP', where this harvest "
+                                         r"has no subj\)"):
+        out = fetch()
+    assert len(sent) == 2
+    assert "request" not in _manifest(tmp_path)
+    assert "request_args" not in out.attrs
+    with pytest.warns(UserWarning, match=r"\(no subj recorded, where this harvest has "
+                                         r"subj 'COMP'\)"):
+        fetch(subj="COMP")
+    assert len(sent) == 3
+
+    # The same filter, and an argument that only shapes the run, cost nothing.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        out = fetch(subj="COMP", verbose=True, unescape=False, sort=None)
+        assert out.attrs["request_args"] == {"subj": "COMP"}
+    assert len(sent) == 3
+
+    # A checkpoint without a manifest counts as unfiltered.
+    (tmp_path / "cell-001.json").unlink()
+    with pytest.warns(UserWarning, match="no subj recorded, where this harvest has subj 'COMP'"):
+        fetch(subj="COMP")
+    assert len(sent) == 4
+
+
+def test_a_harvest_records_its_request_arguments_in_a_json_form(monkeypatch, tmp_path):
+    import numpy as np
+
+    _counting_search(monkeypatch, [{"eid": "2-s2.0-1", "doi": "10.1/a"}])
+    arguments = {"subj": ("COMP", "MATH"), "count": np.int64(25), "date": np.int64(2015),
+                 "refresh": True, "verbose": False, "download": True,
+                 "integrity_fields": ["eid"], "integrity_action": "warn",
+                 "apikey": "not-a-real-key", "insttoken": "not-a-real-token"}
+    kept = {"subj": ["COMP", "MATH"], "count": 25, "date": 2015}
+    for _ in range(2):  # fetched, then served from the checkpoint
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            out = fetch_plan(SearchPlan("x"), cache_dir=str(tmp_path), **arguments)
+        assert out.attrs["request_args"] == kept
+        assert json.loads(json.dumps(out.attrs["request_args"])) == kept
+    # JSON has no NaN, so one is kept as the text it would be sent as.
+    out = fetch_plan(SearchPlan("x"), date=float("nan"))
+    assert out.attrs["request_args"] == {"date": "nan"}
+    # No credential reaches the disk or the result.
+    out = fetch_plan(SearchPlan("x"), cache_dir=str(tmp_path), **arguments)
+    assert "not-a-real" not in json.dumps(out.attrs)
+    assert not any(b"not-a-real" in p.read_bytes() for p in tmp_path.iterdir())
+
+
 def test_a_zero_row_checkpoint_is_not_served_to_a_different_query(monkeypatch, tmp_path):
     # Mirrors the R twin's test-cache.R. An empty cell has no query values in
     # its rows, so only the manifest's own copy of the query can reject it.
@@ -750,6 +885,31 @@ def test_a_zero_row_checkpoint_is_not_served_to_a_different_query(monkeypatch, t
         warnings.simplefilter("error")
         fetch_plan(plan_b, cache_dir=str(tmp_path))
     assert len(sent) == 2
+
+
+@pytest.mark.parametrize("empty", [2019, 2020, 2021], ids=["first", "middle", "last"])
+def test_a_year_without_records_leaves_the_numbers_numeric(monkeypatch, tmp_path, empty):
+    # pandas 3 lets an empty frame's object columns settle the type of the whole,
+    # so year and citations came back as object, and nlargest() refused them.
+    class _Search:
+        def __init__(self, query, **kwargs):
+            year = int(query[-4:])
+            self.results = [] if year == empty else [
+                {"eid": f"2-s2.0-{year}", "coverDate": f"{year}-01-01", "citedby_count": year}
+            ]
+
+    _use_search(monkeypatch, _Search)
+    plan = SearchPlan("x", years=[2019, 2020, 2021], partition="year")
+    out = fetch_plan(plan, cache_dir=str(tmp_path))
+    for harvest in (out, fetch_plan(plan, cache_dir=str(tmp_path))):
+        assert list(harvest.columns) == RECORD_COLUMNS
+        assert len(harvest) == 2
+        assert set(harvest.select_dtypes("number").columns) >= {"year", "citations"}
+        assert harvest.nlargest(1, "citations")["year"].iloc[0] == max({2019, 2020, 2021} - {empty})
+    # The same harvest without the empty year has the same types.
+    whole = fetch_plan(SearchPlan("x", years=sorted({2019, 2020, 2021} - {empty}),
+                                  partition="year"))
+    assert out.dtypes.to_dict() == whole.dtypes.to_dict()
 
 
 def test_an_empty_early_year_cannot_hide_a_populated_one(monkeypatch, tmp_path):

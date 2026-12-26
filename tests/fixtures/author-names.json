@@ -1,5 +1,5 @@
 {
-  "about": "Shared byte for byte by the R and Python suites of scopusflow. Each case is one name as it stands in a record's authors column, with the form both twins write to an RIS AU line and to a BibTeX author field. Scopus's dc:creator gives 'Surname I.' with no comma, which BibTeX and biber read as given name first and RIS readers keep as a single field, so a name whose final run is initials gains a comma before them. An initial is an upper-case letter, optionally followed by one lower-case letter (Yu., Ch.), then a full stop. Names with a comma, and names given first, are left as they are. BibTeX also takes run-together initials (J.R.) for one given name, so the BibTeX form spaces them (J. R.) while keeping a hyphen (J.-P.). Most inputs come from the verifier's 21 test vectors. 'John A.' is inverted on purpose, the cost of a rule that cannot tell it from a Scopus surname, which Scopus does not send. The Cyrillic pair holds the rule to Unicode case, not ASCII.",
+  "about": "Shared byte for byte by the R and Python suites of scopusflow. Each case is one name as it stands in a record's authors column, with the form both twins write to an RIS AU line and to a BibTeX author field. Scopus's dc:creator gives 'Surname I.' with no comma, which BibTeX and biber read as given name first and RIS readers keep as a single field, so a name whose final run is initials gains a comma before them. An initial is an upper-case letter, optionally followed by one lower-case letter (Yu., Ch.), then a full stop. Names with a comma, and names given first, are left as they are. BibTeX also takes run-together initials (J.R.) for one given name, so the BibTeX form spaces them (J. R.) while keeping a hyphen (J.-P.). Most inputs come from the verifier's 21 test vectors. 'John A.' is inverted on purpose, the cost of a rule that cannot tell it from a Scopus surname, which Scopus does not send. BibTeX splits an author field at the word 'and', so a name that holds it is braced whole in the BibTeX form and stands as given. The Cyrillic pair holds the rule to Unicode case, not ASCII.",
   "cases": [
     {"input": "Zhang F.", "ris": "Zhang, F.", "bibtex": "Zhang, F."},
     {"input": "Kitchin J.R.", "ris": "Kitchin, J.R.", "bibtex": "Kitchin, J. R."},
@@ -29,6 +29,11 @@
     {"input": "Madonna", "ris": "Madonna", "bibtex": "Madonna"},
     {"input": "A.", "ris": "A.", "bibtex": "A."},
     {"input": "Smith JR", "ris": "Smith JR", "bibtex": "Smith JR"},
-    {"input": "John A.", "ris": "John, A.", "bibtex": "John, A."}
+    {"input": "John A.", "ris": "John, A.", "bibtex": "John, A."},
+    {"input": "Centers for Disease Control and Prevention", "ris": "Centers for Disease Control and Prevention", "bibtex": "{Centers for Disease Control and Prevention}"},
+    {"input": "Department of Health, Education, and Welfare", "ris": "Department of Health, Education, and Welfare", "bibtex": "{Department of Health, Education, and Welfare}"},
+    {"input": "Research AND Development Group", "ris": "Research AND Development Group", "bibtex": "{Research AND Development Group}"},
+    {"input": "Andrews A.", "ris": "Andrews, A.", "bibtex": "Andrews, A."},
+    {"input": "Roland Berger", "ris": "Roland Berger", "bibtex": "Roland Berger"}
   ]
 }
