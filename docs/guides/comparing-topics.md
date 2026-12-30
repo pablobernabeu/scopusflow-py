@@ -42,7 +42,7 @@ def show():
     print(buffer.getvalue())
 ```
 
-## What the comparison measures
+## Measure of the comparison
 
 For each year and each comparison term, the function counts the records matching both the reference topic and that term, and expresses the count as a percentage of the records matching the reference alone. A value of 30% for 'computer vision' in 2020 means that 30% of the deep-learning records that year also mention computer vision. The reference is the denominator, so it sits at 100% by construction and is not drawn.
 
@@ -128,7 +128,7 @@ The chart uses a colour-blind-safe palette. Because there are only a few topics,
 
 The shaded band around each line is a Wilson stability range. It is wide in the early years, when the reference set is small and the share would move easily, and narrows as the literature grows. Scopus returns exact counts, so nothing here is a sample from which an interval could be estimated. The band is illustrative, as the caption on the figure states.
 
-## When lines converge at the right end
+## Lines that converge at the right end
 
 Direct labels are legible only if they do not overlap, and topics sometimes end the period at nearly the same share. [`plot_comparison`][scopusflow.plots.plot_comparison] spreads converging labels apart automatically when the figure is drawn, so they stay readable in any figure tall enough to stack them. Here, six sub-areas of materials-science research all end 2013–2021 within three points of one another.
 

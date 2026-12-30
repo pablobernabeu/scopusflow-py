@@ -81,7 +81,7 @@ out(sf.extract_dois(["https://doi.org/10.5555/AB-1", "doi: 10.5555/ab-1",
 
 That list collapses to two entries because the first two are the same DOI in different cases. Pass `dedupe=False` to keep every entry as it came in, including repeats.
 
-## What changed
+## Changes between the retrievals
 
 [`diff_dois`][scopusflow.diff.diff_dois] compares two harvests and returns a DataFrame with a `doi` column and a `status` column, where the status is `added`, `removed` or `unchanged`. It calls [`extract_dois`][scopusflow.diff.extract_dois] on each side, so you can pass it the record frames directly. The comparison is case-insensitive throughout.
 

@@ -42,7 +42,7 @@ def show():
     print(buffer.getvalue())
 ```
 
-## Where the records come from
+## Source of the records
 
 For a live harvest, you build a query and a plan, and run the plan through [`fetch_plan`][scopusflow.fetch.fetch_plan]. Only that last step contacts the API and needs a configured key.
 
@@ -65,7 +65,7 @@ records = sf.example_records()
 out(records[["title", "year", "publication", "citations"]].head(3))
 ```
 
-## What is in a record set
+## Contents of a record set
 
 [`top`][scopusflow.records.top] tallies the most frequent sources or authors. Author strings that hold several names are split, so each contributor is counted once per record.
 
@@ -76,7 +76,7 @@ out(sf.top(records, by="author", n=6))
 
 The source tally has a long tail, as a topic literature usually does. *ACS Applied Materials & Interfaces* heads it with eight records, while 77 of the 90 journals represented appear only once or twice. The two records with no source title are left out of the tally.
 
-## How a literature grows
+## Growth of a literature
 
 [`year_counts`][scopusflow.trend.year_counts] is the offline tally of records per year from a set you already hold. Because the bundled harvest is complete for its OpenAlex search, these counts are the publications that search matched in each year. A year without records is counted as zero, so a trend never runs straight across an empty year. For a harvest of your own, the counts cover the years its plan searched, and a year no cell searched is left out unless a record carries it.
 

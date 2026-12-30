@@ -15,3 +15,21 @@
     The release on PyPI is {{ config.extra.version }}.
   {%- endif -%}
 {%- endblock %}
+
+{#-
+  Adds what Material leaves out of the head of each page: the Open Graph tags
+  of the card that a shared link shows, with the description of the page or,
+  without one, of the site, and an apple-touch icon. The icon is
+  the R site's.
+-#}
+{% block extrahead %}
+  {{ super() }}
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="{{ config.site_name | e }}">
+  <meta property="og:title" content="{% if page and page.title and not page.is_homepage %}{{ page.title | striptags | e }} - {% endif %}{{ config.site_name | e }}">
+  <meta property="og:description" content="{{ (page.meta.description if page and page.meta and page.meta.description else config.site_description) | e }}">
+  {% if page and page.canonical_url %}<meta property="og:url" content="{{ page.canonical_url }}">{% endif %}
+  <meta property="og:image" content="https://pablobernabeu.github.io/scopusflow-py/assets/logo.png">
+  <meta property="og:image:alt" content="scopusflow hex logo">
+  <link rel="apple-touch-icon" sizes="180x180" href="https://pablobernabeu.github.io/scopusflow/apple-touch-icon.png">
+{% endblock %}

@@ -141,7 +141,7 @@ Field tags can also search parts of a record that do not describe its topic. `AF
 out(sf.scopus_query("Max Planck", field="AFFILORG"))
 ```
 
-## When a term is empty
+## Empty terms
 
 [`scopus_query`][scopusflow.query.scopus_query] checks its terms as it builds the query. An empty or whitespace-only term raises a `ValueError` before a malformed query can be produced.
 

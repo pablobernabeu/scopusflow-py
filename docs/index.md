@@ -10,7 +10,7 @@ This is the Python twin of [the R package](https://pablobernabeu.github.io/scopu
 !!! note "Status"
     scopusflow is an early release, covered by an offline test suite. Its code for retrieving records and abstracts is a thin layer over pybliometrics, so a short trial run against your installed version is worth doing before a large live harvest.
 
-## Why this exists
+## Rationale
 
 pybliometrics is the mature way to reach the Scopus API from Python. It wraps about ten endpoints and handles the HTTP requests, cursor pagination, weekly-quota rotation and per-query caching. It does not provide a workflow built on them, such as a declarative search plan, a single record schema that holds across query types, a resumable harvest with checkpoints or DOI change-tracking between runs. scopusflow provides that workflow. It depends on pybliometrics and re-implements nothing that pybliometrics already does well.
 

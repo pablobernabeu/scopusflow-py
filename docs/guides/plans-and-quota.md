@@ -54,7 +54,7 @@ if sf.scopus_count(q) > 5000:
     print("More than offset paging can retrieve in one piece. Page by cursor or partition.")
 ```
 
-## Why partition by year
+## Partitioning by year
 
 A [`SearchPlan`][scopusflow.plan.SearchPlan] with `partition="year"` turns one search into one cell per year. Each cell carries the same wrapped query and a single year, so it contacts the API as a search of its own. A finished year is checkpointed, so an interrupted harvest resumes from the first unfinished one. Each year's row count is checked against the total the API reports for it, so a shortfall is traced to the year in which it occurred. A long harvest also reports its progress year by year.
 

@@ -15,7 +15,7 @@ scopusflow is a reproducible workflow layer over [pybliometrics](https://pybliom
 
 This is an early release, covered by an offline test suite. Its retrieval code is a thin layer over pybliometrics, so a short trial run against your installed version is worth doing before a large live harvest.
 
-## Why this exists
+## Rationale
 
 pybliometrics is the mature way to reach the Scopus API from Python. It wraps about ten endpoints and handles the HTTP requests, cursor pagination, weekly-quota rotation and per-query caching. It does not provide a workflow built on them. There is no declarative search plan, no single record schema that stays the same across query types, no resumable harvest with checkpoints, no DOI change-tracking between runs, and nothing ready-made for trends, topic comparisons, abstracts or plots. Researchers tend to write these parts themselves around pybliometrics, and scopusflow provides them. It depends on pybliometrics and re-implements nothing that pybliometrics already does well.
 
