@@ -12,6 +12,7 @@ from ._provenance import as_datetime, iso_utc, records_retrieved
 from ._pyb import UNDATED, require_init, result_size_and_time
 from .plan import _check_years
 from .query import _and_clause, _check_query, wrap_field
+from .records import _found_columns
 from .report import _searched_years, _utc
 
 #: The stable column schema for a trend table.
@@ -45,7 +46,9 @@ def year_counts(records: pd.DataFrame, fill: bool = True) -> pd.DataFrame:
     records to the last. A year that holds records keeps its row in every case,
     and a set in which no record has a year gives an empty frame.
 
-    ``fill=False`` counts only the years that hold records.
+    ``fill=False`` counts only the years that hold records. A frame without a
+    ``year`` column raises ``ValueError``, in an error that names the columns it
+    has.
 
     The records' ``attrs["retrieved_at"]`` is carried to the result, so
     [`plot_trend`][scopusflow.plots.plot_trend] can say when the last year
@@ -53,6 +56,9 @@ def year_counts(records: pd.DataFrame, fill: bool = True) -> pd.DataFrame:
     records have been taken out of the set since it was retrieved, and the plot
     then says that a year can show fewer than its search found.
     """
+    if "year" not in records.columns:
+        raise ValueError("records must have a column named year. "
+                         + _found_columns(records.columns))
     years = pd.to_numeric(records["year"], errors="coerce").dropna()
     counts = {int(y): int(n) for y, n in years.astype(int).value_counts().items()}
     if fill and counts:

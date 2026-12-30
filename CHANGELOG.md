@@ -44,7 +44,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   where they split it into characters.
 - `top()` names the column that a frame lacks, `publication` or `authors`, and
   the columns it has, where it stopped with a bare `KeyError`. A CSV without
-  the column reads into such a frame.
+  the column reads into such a frame. `year_counts()` does the same for a
+  frame without `year`.
+- `scopus_search_report()` counts no DOI in a frame without a `doi` column,
+  as the R package does, where it stopped with a `KeyError`.
 - `extract_dois()`, both diffs, `scopus_combine()` and the corpus writer clean
   a DOI such as `doi: https://doi.org/10.1/a`, where it counted as another
   record.

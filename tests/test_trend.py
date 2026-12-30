@@ -58,6 +58,16 @@ def test_year_counts_tallies_and_drops_missing_years():
     assert out["n"].dtype.kind == "i"
 
 
+def test_year_counts_names_the_columns_of_a_frame_without_years(tmp_path):
+    # read_records() adds no column that a file lacks, and the count then
+    # stopped with a bare KeyError.
+    path = tmp_path / "part.csv"
+    path.write_text("doi,title\n10.1/a,A\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=(
+            r"^records must have a column named year\. Found 'doi', 'title'\.$")):
+        year_counts(sf.read_records(path))
+
+
 def test_year_counts_includes_a_year_without_records():
     # The bundled corpus without 2018 jumped from 2017 to 2019, so plot_trend()
     # drew a line straight across the missing year.

@@ -336,6 +336,12 @@ def scopus_search_report(x, plan: SearchPlan | None = None, file=None) -> Search
 # Field extraction ----------------------------------------------------------
 
 
+def _with_doi(records) -> int:
+    """How many records carry a DOI. None does in a set without the column, as in
+    the R twin, which fills the column with missing values on reading a file."""
+    return int(records["doi"].notna().sum()) if "doi" in records.columns else 0
+
+
 def _build(records, plan) -> SearchReport:
     stoppage = _stop(records, plan)
     cells = _cells(records, plan, joined=stoppage.joined)
@@ -385,7 +391,7 @@ def _build(records, plan) -> SearchReport:
         version=str(version) if version is not None else None,
         n_records=len(records) if records is not None else None,
         n_retrieved=records_retrieved(records) if records is not None else None,
-        n_with_doi=int(records["doi"].notna().sum()) if records is not None else None,
+        n_with_doi=_with_doi(records) if records is not None else None,
         reported_total=total,
         cells_reported=n_reported,
         stopped_early=stoppage.stopped,

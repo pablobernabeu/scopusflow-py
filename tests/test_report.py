@@ -906,3 +906,13 @@ def test_an_expression_that_holds_its_year_limit_is_not_called_unlimited():
     assert report.prisma["note"][8] == (
         "The year limits are in the search expression. Any other limit applied to the "
         "search, which this set does not record.")
+
+
+def test_a_set_without_a_doi_column_is_reported_with_no_doi(tmp_path):
+    # read_records() adds no column that a file lacks. The R twin fills it with
+    # missing values and gives the same count.
+    path = tmp_path / "part.csv"
+    path.write_text("scopus_id,title\n1,A\n2,B\n", encoding="utf-8")
+    report = sf.scopus_search_report(sf.read_records(path))
+    assert report.n_with_doi == 0
+    assert "Records carrying a DOI: 0 of 2" in report.format()
