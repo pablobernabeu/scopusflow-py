@@ -437,6 +437,8 @@ def test_a_long_whole_number_in_an_added_column_keeps_every_digit(tmp_path):
     assert values("export_key") == ["18446744073709551613", None, "18446744073709551611"]
     # One long whole number is enough, whatever stands beside it.
     assert values("mixed") == ["123456789012345671", "1.5", "2"]
+    # pandas leaves a hexadecimal number as text, where R would read it.
+    assert values("hex_key") == ["0x1FFFFFFFFFFFFFF1", None, "0x1FFFFFFFFFFFFFF2"]
     # Without a gap, pandas holds the numbers exactly, where R keeps the text.
     assert values("complete_key") == [9007199254740993, 9007199254740994, 9007199254740995]
     assert str(records["complete_key"].dtype) == "int64"
@@ -445,6 +447,7 @@ def test_a_long_whole_number_in_an_added_column_keeps_every_digit(tmp_path):
                                pytest.approx(0.30000000000000004), None]
     assert values("sample") == [85000000001, None, 85000000003]
     assert str(records["sample"].dtype) == "float64"
+    assert values("short_key") == [1000000000000001, None, 1000000000000002]
     # A second trip changes nothing.
     path = tmp_path / "again.csv"
     sf.write_records(records, path)
@@ -452,10 +455,21 @@ def test_a_long_whole_number_in_an_added_column_keeps_every_digit(tmp_path):
 
 
 def test_a_whole_number_of_any_length_is_kept(tmp_path):
-    # Python refuses to turn a text of more than 4300 digits into an int.
+    # Python refuses to turn a text of more than 4300 digits into an int. pandas
+    # gives text for such a column, with "" for the missing value.
     path = tmp_path / "digits.csv"
     path.write_text("doi,key\n10.1/a," + "9" * 5000 + "\n10.1/b,\n", encoding="utf-8")
-    assert sf.read_records(path).loc[0, "key"] == "9" * 5000
+    key = sf.read_records(path)["key"]
+    assert key[0] == "9" * 5000
+    assert list(key.isna()) == [False, True]
+
+
+@pytest.mark.parametrize("space", ["\x1c", "\x85", "\xa0", "\N{EM SPACE}"])
+def test_a_number_after_a_space_that_pandas_keeps_reads_as_text(tmp_path, space):
+    # float() stops on some of them, U+001C among them.
+    path = tmp_path / "spaces.csv"
+    path.write_text(f"doi,key\n10.1/a,{space}5\n10.1/b,6\n", encoding="utf-8")
+    assert list(sf.read_records(path)["key"]) == [space + "5", "6"]
 
 
 @pytest.mark.parametrize("text, encoding", [

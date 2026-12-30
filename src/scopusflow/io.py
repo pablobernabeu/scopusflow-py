@@ -38,8 +38,10 @@ _FORMATS = {".parquet": "parquet", ".csv": "csv"}
 #: Every column a record set can have.
 _KNOWN_COLUMNS = {*RECORD_COLUMNS, "authkeywords", *EXTENDED_COLUMNS, "abstract"}
 
-#: A whole number as text, with any white space around it.
-_WHOLE_NUMBER = re.compile(r"\s*[+-]?[0-9]+\s*")
+#: A whole number as text, with any white space that ``float()`` strips from an
+#: ASCII string. ``\s`` also matches the separators U+001C to U+001F, on which
+#: ``float()`` stops.
+_WHOLE_NUMBER = re.compile(r"[\t-\r ]*[+-]?[0-9]+[\t-\r ]*")
 
 
 def _check_record_columns(columns, name: str, advice: str = "") -> None:
