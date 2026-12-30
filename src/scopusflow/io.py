@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
 import pandas as pd
@@ -36,6 +37,9 @@ _FORMATS = {".parquet": "parquet", ".csv": "csv"}
 
 #: Every column a record set can have.
 _KNOWN_COLUMNS = {*RECORD_COLUMNS, "authkeywords", *EXTENDED_COLUMNS, "abstract"}
+
+#: A whole number as text, with any white space around it.
+_WHOLE_NUMBER = re.compile(r"\s*[+-]?[0-9]+\s*")
 
 
 def _check_record_columns(columns, name: str, advice: str = "") -> None:
@@ -190,6 +194,32 @@ def _check_utf8(path) -> None:
         ) from exc
 
 
+def _long_number(text: str) -> bool:
+    """Whether ``text`` is a whole number of 2**53 or more. A float does not
+    hold every whole number from there on, so two long identifiers read as
+    floats could become equal."""
+    return bool(_WHOLE_NUMBER.fullmatch(text)) and abs(float(text)) >= 2**53
+
+
+def _keep_long_numbers(frame: pd.DataFrame, path, **options) -> pd.DataFrame:
+    """``frame`` with each added column that holds a long whole number as the
+    text in the file, unless pandas read the whole column as integers.
+
+    One missing value or one decimal turns the column into floats, and past the
+    range of 64 bits pandas gives text, in which a missing value can be ``""``,
+    or Python integers. The R twin keeps every such column as text.
+    ``options`` are those the frame was read with.
+    """
+    added = [column for column in frame.columns if column not in _KNOWN_COLUMNS
+             and not pd.api.types.is_integer_dtype(frame[column].dtype)]
+    if added:
+        text = pd.read_csv(path, dtype="string", **options)
+        for column in added:
+            if any(_long_number(value) for value in text[column].dropna()):
+                frame[column] = text[column].array
+    return frame
+
+
 def _read_csv(path) -> pd.DataFrame:
     """Read a record table from CSV, the record columns as the text in the file
     but for the whole numbers of the schema.
@@ -197,7 +227,8 @@ def _read_csv(path) -> pd.DataFrame:
     An empty field is missing, and so is ``NA``, which the R twin writes for a
     missing value. pandas would by default also read ``None``, ``null``, ``nan``
     and ``N/A`` as missing, each of which can be a title. A column the user
-    added takes the type pandas infers.
+    added takes the type pandas infers, unless that would lose the last digits
+    of a long whole number.
     """
     _check_utf8(path)
     # The header is read and checked first, because the rows of a file
@@ -210,8 +241,9 @@ def _read_csv(path) -> pd.DataFrame:
     _check_record_columns(header, "The file", advice)
     numbers = ("entry_number", *_CHECKPOINT_INTEGER)
     text = {column: "string" for column in _KNOWN_COLUMNS.intersection(header).difference(numbers)}
-    frame = pd.read_csv(path, dtype=text, keep_default_na=False, na_values=["", "NA"])
-    return _as_whole_numbers(frame)
+    missing = {"keep_default_na": False, "na_values": ["", "NA"]}
+    frame = pd.read_csv(path, dtype=text, **missing)
+    return _as_whole_numbers(_keep_long_numbers(frame, path, **missing))
 
 
 def read_records(path) -> pd.DataFrame:
@@ -238,7 +270,11 @@ def read_records(path) -> pd.DataFrame:
 
     Any other column, such as a screening decision you added, is kept. Parquet
     keeps its type. From a CSV, it takes the type pandas infers, so a code such
-    as ``007`` becomes the number 7.
+    as ``007`` becomes the number 7. A column with a whole number of
+    9007199254740992 (``2**53``) or more, such as a long identifier, is read as
+    whole numbers when no value is missing and all of them fit in 64 bits.
+    Otherwise it stays text, because a float would lose its last digits. The R
+    package keeps every such column as text.
 
     A parquet file comes back with the provenance it was saved with in
     ``attrs``, so its search record reads as the original's did. A parquet

@@ -33,6 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `read_records()` says how to save a CSV that is not encoded as UTF-8, in a
   plain `ValueError`, where the `UnicodeDecodeError` it raised named a byte
   alone.
+- `read_records()` keeps every digit of a long whole number, such as an
+  identifier, in a column you added to a CSV. Where a value was missing, the
+  column was read as floats, so two identifiers could become equal. Such a
+  column with a number of 9007199254740992 (2**53) or more is now text.
 - `read_records()` keeps the titles 'None', 'null', 'nan' and 'N/A' in a CSV,
   where it read them as missing. Only an empty field and `NA` are missing.
 - `extract_dois()` and `diff_dois()` refuse a frame without a `doi` column,

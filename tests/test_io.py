@@ -420,6 +420,44 @@ def test_a_column_the_user_added_comes_back_from_csv(tmp_path):
     pd.testing.assert_frame_equal(sf.read_records(path), restored)
 
 
+def test_a_long_whole_number_in_an_added_column_keeps_every_digit(tmp_path):
+    """The R suite asserts the same values on a byte-identical file. A float
+    holds every whole number below 2**53 alone, so two long identifiers beside a
+    missing one could become equal, and the wrong values were then written
+    back."""
+    from pathlib import Path
+
+    records = sf.read_records(Path(__file__).parent / "fixtures" / "long-numbers.csv")
+
+    def values(column):
+        return [None if pd.isna(v) else v for v in records[column]]
+
+    assert values("screening_key") == ["123456789012345671", None, "123456789012345673"]
+    # Past the range of a signed 64-bit integer, pandas read the gap as "".
+    assert values("export_key") == ["18446744073709551613", None, "18446744073709551611"]
+    # One long whole number is enough, whatever stands beside it.
+    assert values("mixed") == ["123456789012345671", "1.5", "2"]
+    # Without a gap, pandas holds the numbers exactly, where R keeps the text.
+    assert values("complete_key") == [9007199254740993, 9007199254740994, 9007199254740995]
+    assert str(records["complete_key"].dtype) == "int64"
+    # A decimal of 17 digits and a whole number below the limit stay numbers.
+    assert values("score") == [pytest.approx(0.12345678901234568),
+                               pytest.approx(0.30000000000000004), None]
+    assert values("sample") == [85000000001, None, 85000000003]
+    assert str(records["sample"].dtype) == "float64"
+    # A second trip changes nothing.
+    path = tmp_path / "again.csv"
+    sf.write_records(records, path)
+    pd.testing.assert_frame_equal(sf.read_records(path), records)
+
+
+def test_a_whole_number_of_any_length_is_kept(tmp_path):
+    # Python refuses to turn a text of more than 4300 digits into an int.
+    path = tmp_path / "digits.csv"
+    path.write_text("doi,key\n10.1/a," + "9" * 5000 + "\n10.1/b,\n", encoding="utf-8")
+    assert sf.read_records(path).loc[0, "key"] == "9" * 5000
+
+
 @pytest.mark.parametrize("text, encoding", [
     ("doi,title\n10.1/a,Müller title\n", "latin-1"),
     ("doi,title,Präferenz\n10.1/a,A,1\n", "latin-1"),
