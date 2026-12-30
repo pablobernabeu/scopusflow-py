@@ -35,6 +35,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `extract_dois()` and `diff_dois()` refuse a frame without a `doi` column,
   where they returned its column names as DOIs. They read a string as one DOI,
   where they split it into characters.
+- `top()` names the column that a frame lacks, `publication` or `authors`, and
+  the columns it has, where it stopped with a bare `KeyError`. A CSV without
+  the column reads into such a frame.
 - `extract_dois()`, both diffs, `scopus_combine()` and the corpus writer clean
   a DOI such as `doi: https://doi.org/10.1/a`, where it counted as another
   record.

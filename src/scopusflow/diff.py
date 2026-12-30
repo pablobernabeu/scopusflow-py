@@ -6,7 +6,7 @@ import re
 
 import pandas as pd
 
-from .io import _found_columns
+from .records import _found_columns
 
 _RESOLVER = re.compile(r"^(https?://)?(www\.)?(dx\.)?doi\.org/", re.IGNORECASE)
 _DOI_LABEL = re.compile(r"^doi:", re.IGNORECASE)

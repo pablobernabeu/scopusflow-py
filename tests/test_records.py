@@ -205,6 +205,18 @@ def test_top_returns_the_whole_tally_for_a_very_large_count():
     assert sf.top(records, by="source", n=np.uint64(2**63)).equals(every_source)
 
 
+def test_top_names_the_column_that_a_partial_frame_lacks(tmp_path):
+    # read_records() adds no column that a file lacks, and the tally then
+    # stopped with a bare KeyError.
+    path = tmp_path / "part.csv"
+    path.write_text("doi,title,year\n10.1/a,A,2020\n", encoding="utf-8")
+    records = sf.read_records(path)
+    for by, column in (("source", "publication"), ("author", "authors")):
+        with pytest.raises(ValueError, match=(
+                f"^records must have a column named {column}\\. Found 'doi', 'title', 'year'\\.$")):
+            sf.top(records, by=by)
+
+
 def test_ris_gives_each_author_of_a_complete_record_a_line_of_its_own():
     from scopusflow.export import to_ris
 

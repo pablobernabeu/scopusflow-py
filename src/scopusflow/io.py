@@ -18,7 +18,7 @@ import pandas as pd
 
 from ._provenance import json_safe
 from .fetch import _CHECKPOINT_INTEGER, _CHECKPOINT_TEXT, _as_whole_numbers
-from .records import EXTENDED_COLUMNS, RECORD_COLUMNS
+from .records import EXTENDED_COLUMNS, RECORD_COLUMNS, _found_columns
 
 __all__ = ["write_records", "read_records"]
 
@@ -36,16 +36,6 @@ _FORMATS = {".parquet": "parquet", ".csv": "csv"}
 
 #: Every column a record set can have.
 _KNOWN_COLUMNS = {*RECORD_COLUMNS, "authkeywords", *EXTENDED_COLUMNS, "abstract"}
-
-
-def _found_columns(columns) -> str:
-    """The sentence that names the columns an input has, the first ten of them
-    when there are more. The R twin writes the same sentence."""
-    names = [f"'{name}'" for name in columns]
-    if not names:
-        return "Found no columns."
-    more = f" and {len(names) - 10} more" if len(names) > 10 else ""
-    return f"Found {', '.join(names[:10])}{more}."
 
 
 def _check_record_columns(columns, name: str, advice: str = "") -> None:
@@ -224,12 +214,15 @@ def read_records(path) -> pd.DataFrame:
 
     A file written by another tool reads back as well, provided that it spells
     at least one column as [`to_records`][scopusflow.records.to_records] does
-    and, for CSV, that commas separate its fields. Any other column, such as a
-    screening decision you added, is kept. Parquet keeps its type. From a CSV,
-    it takes the type pandas infers, so a code such as ``007`` becomes the
-    number 7. An empty CSV field reads as missing, and so does the text ``NA``,
-    which the R package writes for a missing value. A field that holds the word
-    ``NA`` itself therefore reads as missing too.
+    and, for CSV, that commas separate its fields. A record column that the file
+    lacks is not added, where the R package fills it with missing values. An
+    empty CSV field reads as missing, and so does the text ``NA``, which the R
+    package writes for a missing value. A field that holds the word ``NA``
+    itself therefore reads as missing too.
+
+    Any other column, such as a screening decision you added, is kept. Parquet
+    keeps its type. From a CSV, it takes the type pandas infers, so a code such
+    as ``007`` becomes the number 7.
 
     A parquet file comes back with the provenance it was saved with in
     ``attrs``, so its search record reads as the original's did. A parquet

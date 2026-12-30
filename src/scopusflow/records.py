@@ -150,6 +150,16 @@ def _record_columns(view: str | None, fields: str) -> list[str]:
     return columns
 
 
+def _found_columns(columns) -> str:
+    """The sentence that names the columns an input has, the first ten of them
+    when there are more. The R twin writes the same sentence."""
+    names = [f"'{name}'" for name in columns]
+    if not names:
+        return "Found no columns."
+    more = f" and {len(names) - 10} more" if len(names) > 10 else ""
+    return f"Found {', '.join(names[:10])}{more}."
+
+
 def _join_authors(names) -> str | None:
     """Join pybliometrics' ``author_names`` as the R twin joins its authors.
 
@@ -382,16 +392,22 @@ def top(records: pd.DataFrame, by: str = "source", n: int = 10) -> pd.DataFrame:
     numpy integer are taken, and an ``n`` beyond the number of distinct values
     returns them all. A bool, NaN,
     infinity, a fraction or a value below 1 raises ``ValueError``, as does a
-    ``by`` other than ``"source"`` or ``"author"``.
+    ``by`` other than ``"source"`` or ``"author"``. So does a frame without the
+    column tallied, ``publication`` or ``authors``, in an error that names the
+    columns it has.
     """
     if by not in ("source", "author"):
         raise ValueError("by must be 'source' or 'author'.")
     n = _top_n(n)
+    column = "publication" if by == "source" else "authors"
+    if column not in records.columns:
+        raise ValueError(f"records must have a column named {column}. "
+                         + _found_columns(records.columns))
     if by == "source":
-        values = [str(value) for value in records["publication"].dropna()]
+        values = [str(value) for value in records[column].dropna()]
     else:
         _warn_first_author_only(records)
-        values = [name for joined in records["authors"].dropna()
+        values = [name for joined in records[column].dropna()
                   for name in str(joined).split(";")]
     # Python's own str methods throughout, since pandas 3 hands a text column's
     # .str methods to Arrow, and an object column sorts by Python's comparison,

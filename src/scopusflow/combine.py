@@ -10,8 +10,7 @@ import pandas as pd
 
 from ._provenance import as_datetime, records_retrieved
 from .diff import _clean_one
-from .io import _found_columns
-from .records import RECORD_COLUMNS
+from .records import RECORD_COLUMNS, _found_columns
 
 __all__ = ["scopus_combine"]
 
