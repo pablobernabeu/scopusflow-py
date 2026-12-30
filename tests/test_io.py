@@ -418,3 +418,21 @@ def test_a_column_the_user_added_comes_back_from_csv(tmp_path):
     # A second trip changes nothing.
     sf.write_records(restored, path)
     pd.testing.assert_frame_equal(sf.read_records(path), restored)
+
+
+@pytest.mark.parametrize("text, encoding", [
+    ("doi,title\n10.1/a,Müller title\n", "latin-1"),
+    ("doi,title,Präferenz\n10.1/a,A,1\n", "latin-1"),
+    ("doi,title,note\n10.1/a,A,été\n", "latin-1"),
+    ("doi,title,note\n10.1/a,A,‘maybe’\n", "cp1252"),
+    ("doi,title\n10.1/a,A\n", "utf-16"),
+], ids=["title", "header", "note", "windows", "utf-16"])
+def test_a_csv_that_is_not_utf_8_is_refused_with_advice(tmp_path, text, encoding):
+    # The error named a byte and its position, and not what to do about it.
+    path = tmp_path / "saved.csv"
+    path.write_bytes(text.encode(encoding))
+    with pytest.raises(ValueError, match=r"^The file must be encoded as UTF-8\. Save it again"):
+        sf.read_records(path)
+    # The same text saved as UTF-8 reads.
+    path.write_bytes(text.encode("utf-8"))
+    assert len(sf.read_records(path)) == 1

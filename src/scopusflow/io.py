@@ -175,6 +175,21 @@ def _stored_attrs(metadata, restored: dict, path) -> dict:
     return dict(stored.get("attrs") or {})
 
 
+def _check_utf8(path) -> None:
+    """Refuse a file that is not UTF-8, such as one that spreadsheet software
+    saved in a Windows encoding. The error Python raises for it names a byte
+    and its position, and not what to do. The R twin writes the same message."""
+    try:
+        with open(path, encoding="utf-8") as lines:
+            for _ in lines:
+                pass
+    except UnicodeDecodeError as exc:
+        raise ValueError(
+            "The file must be encoded as UTF-8. Save it again in that encoding, "
+            "which spreadsheet software may list as 'CSV UTF-8'."
+        ) from exc
+
+
 def _read_csv(path) -> pd.DataFrame:
     """Read a record table from CSV, the record columns as the text in the file
     but for the whole numbers of the schema.
@@ -184,6 +199,7 @@ def _read_csv(path) -> pd.DataFrame:
     and ``N/A`` as missing, each of which can be a title. A column the user
     added takes the type pandas infers.
     """
+    _check_utf8(path)
     # The header is read and checked first, because the rows of a file
     # separated by another character need not parse at all.
     try:
@@ -214,11 +230,11 @@ def read_records(path) -> pd.DataFrame:
 
     A file written by another tool reads back as well, provided that it spells
     at least one column as [`to_records`][scopusflow.records.to_records] does
-    and, for CSV, that commas separate its fields. A record column that the file
-    lacks is not added, where the R package fills it with missing values. An
-    empty CSV field reads as missing, and so does the text ``NA``, which the R
-    package writes for a missing value. A field that holds the word ``NA``
-    itself therefore reads as missing too.
+    and, for CSV, that it is encoded as UTF-8 and commas separate its fields. A
+    record column that the file lacks is not added, where the R package fills
+    it with missing values. An empty CSV field reads as missing, and so does the
+    text ``NA``, which the R package writes for a missing value. A field that
+    holds the word ``NA`` itself therefore reads as missing too.
 
     Any other column, such as a screening decision you added, is kept. Parquet
     keeps its type. From a CSV, it takes the type pandas infers, so a code such
@@ -242,8 +258,9 @@ def read_records(path) -> pd.DataFrame:
     Raises
     ------
     ValueError
-        When the file has none of the columns of a record set. The message
-        names the columns it has.
+        When a CSV file is not encoded as UTF-8, with advice on saving it, or
+        when a file has none of the columns of a record set, with the names of
+        the columns it has.
     """
     fmt = _format(path)
     if fmt == "parquet":

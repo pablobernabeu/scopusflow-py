@@ -30,6 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   separated by semicolons, and names the columns it found, where it returned
   the table as it was. `write_records()`, `to_bibtex()` and `to_ris()` refuse
   such a frame too.
+- `read_records()` says how to save a CSV that is not encoded as UTF-8, in a
+  plain `ValueError`, where the `UnicodeDecodeError` it raised named a byte
+  alone.
 - `read_records()` keeps the titles 'None', 'null', 'nan' and 'N/A' in a CSV,
   where it read them as missing. Only an empty field and `NA` are missing.
 - `extract_dois()` and `diff_dois()` refuse a frame without a `doi` column,
