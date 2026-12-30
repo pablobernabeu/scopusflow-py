@@ -283,6 +283,20 @@
   color: var(--brand-amber-light);
 }
 
+/* A link within a sentence is underlined at rest, as on the pkgdown twin. The
+   link colours stand at only 1.1:1 to 2.3:1 against the text around them, so a
+   reader who cannot tell the two colours apart would not see the link (WCAG
+   1.4.1). Buttons, heading anchors and linked images need no underline. */
+.md-typeset :is(p, li, dd, td, th, blockquote, figcaption) a:not(.md-button):not(.headerlink):not(.dp-thumb):not(.footnote-ref):not(:has(img)),
+.md-copyright a:not(:has(img)) {
+  text-decoration: underline;
+  text-underline-offset: .15em;
+}
+/* The label beside an object's name on the reference page keeps the full
+   strength of its colour. Material fades small print to three quarters, which
+   takes the label below 4.5:1. */
+.md-typeset .doc-label { opacity: 1; }
+
 /* Sidebar and table-of-contents links: Material paints their hover in the
    accent as well, which on the light paper is the same pale amber the prose
    links avoid, and it falls to 2.1:1 against the page. The darker amber brings
