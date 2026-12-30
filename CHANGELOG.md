@@ -106,6 +106,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unrecorded.
 - `compare_topics()` takes its years from a generator, where it returned an
   empty comparison without a word.
+- `compare_topics()` counts a repeated term once, where each repeat cost its
+  requests again and multiplied the count that `plot_comparison()` gives the
+  topic.
 - `plot_scopus_intersections()` places its legend in the lower right corner,
   where it covered the line of the top row, and breaks its title beside long
   row names, which matplotlib 3.5 cut off.

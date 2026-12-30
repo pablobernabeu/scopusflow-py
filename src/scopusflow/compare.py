@@ -92,8 +92,10 @@ def compare_topics(reference_query: str, comparison_terms, years: Sequence[int],
     limit is appended to each query as
     [`scopus_count`][scopusflow.count.scopus_count] appends it.
 
-    ``comparison_terms`` is one term or a list of them. ``view`` and any further
-    keyword argument go to pybliometrics' ``ScopusSearch``.
+    ``comparison_terms`` is one term or a list of them. The reference and the
+    terms are trimmed of white space first, and a term that then repeats another
+    is dropped. ``view`` and any further keyword argument go to pybliometrics'
+    ``ScopusSearch``.
 
     Returns a [`COMPARISON_COLUMNS`][scopusflow.compare.COMPARISON_COLUMNS]
     frame with one row per query and year. ``query`` is the query counted,
@@ -133,7 +135,9 @@ def compare_topics(reference_query: str, comparison_terms, years: Sequence[int],
         raise ValueError("reference_query must be a non-empty string.")
     if isinstance(comparison_terms, str):
         comparison_terms = [comparison_terms]
-    terms = [str(t).strip() for t in comparison_terms]
+    # A repeated term would cost its requests again, and the plot, which adds up
+    # the rows under one label, would double the topic's count.
+    terms = list(dict.fromkeys(str(t).strip() for t in comparison_terms))
     if not terms or any(not t for t in terms):
         raise ValueError("comparison_terms must be a non-empty list of non-empty terms.")
     ys = sorted(set(_check_years(years) or []))

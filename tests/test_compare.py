@@ -125,6 +125,33 @@ def _use_search(monkeypatch, search_class):
     monkeypatch.setitem(sys.modules, "pybliometrics.scopus", scopus)
 
 
+def test_a_term_that_repeats_another_once_trimmed_is_counted_once(monkeypatch):
+    sent = []
+
+    class _Search:
+        def __init__(self, query, **kwargs):
+            sent.append(query)
+
+        def get_results_size(self):
+            return 10
+
+    _use_search(monkeypatch, _Search)
+    out = compare_topics("graphene", ["oxide", "carbon", "oxide ", "oxide"], [2019, 2020])
+    assert sent == [f"{query} AND PUBYEAR IS {year}"
+                    for query in ("graphene", "(graphene) AND (oxide)", "(graphene) AND (carbon)")
+                    for year in (2019, 2020)]
+    assert list(out["abridged_query"]) == ["graphene"] * 2 + ["carbon"] * 2 + ["oxide"] * 2
+
+    # Two sets of rows under one label doubled the count beside the topic.
+    matplotlib = pytest.importorskip("matplotlib")
+    matplotlib.use("Agg")
+    from scopusflow.plots import plot_comparison
+
+    ax = plot_comparison(out)
+    labels = [text.get_text() for text in ax.texts if "(n =" in text.get_text()]
+    assert sorted(labels) == ["carbon (n = 20)", "oxide (n = 20)"]
+
+
 def test_every_count_is_sent_with_refresh_unless_the_caller_sends_it(monkeypatch):
     # A reference harvested earlier would otherwise be counted from
     # pybliometrics' cache and the terms from the API, a share of mixed
